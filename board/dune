@@ -1,5 +1,11 @@
 (library
  (name board_top)
- (libraries base hardcaml quartzite quartzite.drivers quartzite.de10_lite aof)
+ (libraries
+  base
+  hardcaml
+  quartzite
+  quartzite.drivers
+  quartzite.de10_lite
+  aof)
  (preprocess
   (pps ppx_hardcaml ppx_jane)))
