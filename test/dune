@@ -1,0 +1,13 @@
+(library
+ (name aof_test)
+ (inline_tests)
+ (libraries
+  core
+  hardcaml
+  quartzite
+  quartzite.drivers
+  quartzite.de10_lite
+  aof
+  days)
+ (preprocess
+  (pps ppx_hardcaml ppx_jane ppx_expect)))

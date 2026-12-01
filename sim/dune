@@ -1,0 +1,5 @@
+(executable
+ (name sim)
+ (libraries core core_unix hardcaml quartzite quartzite.de10_lite aof days)
+ (preprocess
+  (pps ppx_jane)))

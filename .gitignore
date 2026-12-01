@@ -1,0 +1,9 @@
+_build/
+build/
+*.install
+
+inputs/*
+!inputs/examples/
+
+*.mp4
+*.vcd

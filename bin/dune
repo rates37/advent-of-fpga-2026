@@ -1,0 +1,3 @@
+(executable
+ (name de10_lite)
+ (libraries board_top days))
