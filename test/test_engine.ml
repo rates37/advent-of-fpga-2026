@@ -34,7 +34,7 @@ module Toy = struct
     }
 
   let visualiser _ (domain : Quartzite.Domain.t)
-      ~(event : Signal.t Event.t Aof.Stream.t) =
+      ~(event : Signal.t Event.t Aof.Stream.t) ~frame_tick:_ =
     let spec = Quartzite.Domain.reg_spec domain in
     let next =
       reg_fb spec ~enable:event.valid ~width:Aof.Screen.address_bits
@@ -48,6 +48,7 @@ module Toy = struct
           data = select event.data.byte 3 0;
           enable = event.valid;
         };
+      layers = Aof.Day_intf.no_layers;
     }
 
   let reference input =
@@ -58,14 +59,14 @@ end
 
 module Engine = Aof.Engine.Make (Device) (Toy)
 
-let run ~per_frame ~step_mode input =
+let run ~speed ~step_mode input =
   let i name w = Signal.input name w in
   let e =
     Engine.create (scope ()) (domain ()) ~input ~start:(i "start" 1)
       ~pace:
         {
           frame_tick = i "tick" 1;
-          per_frame = i "per_frame" 4;
+          speed = i "speed" 4;
           step_mode = i "step_mode" 1;
           step = i "step" 1;
         }
@@ -80,7 +81,7 @@ let run ~per_frame ~step_mode input =
         ("error", e.error);
       ]
   in
-  set_int sim "per_frame" ~width:4 per_frame;
+  set_int sim "speed" ~width:4 speed;
   set sim "step_mode" (Bits.of_bool step_mode);
   reset sim;
 
@@ -118,7 +119,7 @@ let run ~per_frame ~step_mode input =
 let input = random_input (Random.State.make [| 7 |]) 300
 
 let%expect_test "full speed" =
-  run ~per_frame:0 ~step_mode:false input;
+  run ~speed:0 ~step_mode:false input;
   [%expect
     {|
   ((early false) (matches_reference true) (p1 37621) (p2 300) (!writes 300)
@@ -126,7 +127,7 @@ let%expect_test "full speed" =
   |}]
 
 let%expect_test "4 per frame" =
-  run ~per_frame:4 ~step_mode:false input;
+  run ~speed:10 ~step_mode:false input;
   [%expect
     {|
     ((early false) (matches_reference true) (p1 37621) (p2 300) (!writes 300)
@@ -134,7 +135,7 @@ let%expect_test "4 per frame" =
     |}]
 
 let%expect_test "step mode" =
-  run ~per_frame:0 ~step_mode:true input;
+  run ~speed:0 ~step_mode:true input;
   [%expect
     {|
     ((early false) (matches_reference true) (p1 37621) (p2 300) (!writes 300)

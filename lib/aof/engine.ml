@@ -10,10 +10,12 @@ open Signal
 
 type t = {
   write : Signal.t Quartzite_drivers.Vga_framebuffer.Write.t;
+  layers : Day_intf.layers;
   part1 : Day_intf.answer;
   part2 : Day_intf.answer;
   error : Signal.t;
   running : Signal.t;
+  event_waiting : Signal.t; (* Solver has an event out, for sim*)
   finished : Signal.t;
 }
 
@@ -22,7 +24,7 @@ module Make (Device : Quartzite.Device_intf.S) (Day : Day_intf.S) = struct
 
   type pace = {
     frame_tick : Signal.t;
-    per_frame : Signal.t;
+    speed : Signal.t;
     step_mode : Signal.t;
     step : Signal.t;
   }
@@ -48,22 +50,24 @@ module Make (Device : Quartzite.Device_intf.S) (Day : Day_intf.S) = struct
     input_ready <== solver.input_ready;
     let paced, ready_back =
       Pacer.create domain ~event:solver.event ~ready:vis_ready
-        ~frame_tick:pace.frame_tick ~per_frame:pace.per_frame
-        ~step_mode:pace.step_mode ~step:pace.step
+        ~frame_tick:pace.frame_tick ~speed:pace.speed ~step_mode:pace.step_mode
+        ~step:pace.step
     in
     solver_event_ready <== ready_back;
     let vis =
       if headless then Day_intf.null_visualiser
-      else Day.visualiser scope domain ~event:paced
+      else Day.visualiser scope domain ~event:paced ~frame_tick:pace.frame_tick
     in
     vis_ready <== vis.event_ready;
     let finished = solver.part1.valid &: solver.part2.valid in
     {
       write = vis.write;
+      layers = vis.layers;
       part1 = solver.part1;
       part2 = solver.part2;
       error = solver.error;
       running = started &: ~:finished;
+      event_waiting = solver.event.valid;
       finished;
     }
 end

@@ -18,7 +18,7 @@ let input_file = ref ""
 let headless = ref false
 let mp4 = ref ""
 let vcd = ref ""
-let per_frame = ref 1
+let speed = ref 1
 let max_cycles = ref 50_000_000
 
 let args =
@@ -30,21 +30,25 @@ let args =
       Arg.Set_string mp4,
       "FILE  write the visualisation as a video (needs ffmpeg)" );
     ("-waves", Arg.Set_string vcd, "FILE  write a VCD");
-    ( "-per-frame",
-      Arg.Set_int per_frame,
-      "N  events per video frame, 0 = no limit (default 1)" );
+    ( "-speed",
+      Arg.Set_int speed,
+      "N  like SW3..SW0: 0 no limit, 1-7 one event every 64..1 frames, 8-15 \
+       2..9 a frame (default 7)" );
     ( "-max-cycles",
       Arg.Set_int max_cycles,
       "N  give up after this many (default 50M)" );
   ]
 
+let timing = Quartzite_drivers.Vga.Timing.vga_640x480_60
+let screen_w = timing.h_visible
+let screen_h = timing.v_visible
+
 let ffmpeg file =
   let cmd =
     sprintf
       "ffmpeg -loglevel error -y -f rawvideo -pix_fmt rgb24 -s %dx%d -r %d -i \
-       - -vf scale=%d:%d:flags=neighbor -pix_fmt yuv420p %s"
-      Aof.Screen.width Aof.Screen.height fps (Aof.Screen.width * 2)
-      (Aof.Screen.height * 2) (Filename.quote file)
+       - -pix_fmt yuv420p %s"
+      screen_w screen_h fps (Filename.quote file)
   in
   Core_unix.open_process_out cmd
 
@@ -62,21 +66,57 @@ let run (module Day : Aof.Day_intf.S) input =
       ~pace:
         {
           frame_tick = i "tick" 1;
-          per_frame = i "per_frame" 4;
+          speed = i "speed" 4;
           step_mode = Signal.gnd;
           step = Signal.gnd;
         }
   in
   let o name s = Signal.output name s in
+
+  let layers =
+    if !headless || String.is_empty !mp4 then None
+    else
+      (* same clock and clear inputs as engine *)
+      let state = i "state" (Signal.width e.layers.state) in
+      let pixel_clock =
+        Quartzite_drivers.Vga.Pixel_clock.of_domain domain timing
+      in
+      match
+        e.layers.create (Scope.create ~flatten_design:true ()) pixel_clock state
+      with
+      | [] -> None
+      | ls ->
+          let module Vga = Quartzite_de10_lite.De10_lite.Peripherals.Vga in
+          let layer = Vga.compose pixel_clock ls in
+          let px =
+            layer.pixel
+              ~x:(i "x" (Quartzite_drivers.Vga.Timing.x_bits timing))
+              ~y:(i "y" (Quartzite_drivers.Vga.Timing.y_bits timing))
+          in
+          let circuit =
+            Circuit.create_exn ~name:"layers"
+              [
+                o "r" px.colour.r;
+                o "g" px.colour.g;
+                o "b" px.colour.b;
+                o "opaque" px.opaque;
+              ]
+          in
+          Some (Cyclesim.create circuit, layer.latency)
+  in
+  let has_layers = Option.is_some layers in
+
   let circuit =
     Circuit.create_exn ~name:"engine"
       [
+        o "layer_state" e.layers.state;
         o "write_address" e.write.address;
         o "write_data" e.write.data;
         o "write_enable" e.write.enable;
         o "part1" e.part1.value;
         o "part2" e.part2.value;
         o "finished" e.finished;
+        o "event_waiting" e.event_waiting;
         o "error" e.error;
       ]
   in
@@ -92,12 +132,19 @@ let run (module Day : Aof.Day_intf.S) input =
   let video = if String.is_empty !mp4 then None else Some (ffmpeg !mp4) in
 
   let fb = Bytes.make (Aof.Screen.width * Aof.Screen.height) '\000' in
-  let rgb = Bytes.create (Bytes.length fb * 3) in
+  (* the layers' pixels from the prev pass, -1 where none of them is opaque *)
+  let over = Array.create ~len:(screen_w * screen_h) (-1) in
+  let rgb = Bytes.create (screen_w * screen_h * 3) in
   let frames = ref 0 in
 
   let capture oc =
-    for p = 0 to Bytes.length fb - 1 do
-      let colour = Day.palette.(Char.to_int (Bytes.get fb p)) in
+    for p = 0 to Array.length over - 1 do
+      let colour =
+        if over.(p) >= 0 then over.(p)
+        else
+          let x = p % screen_w / 2 and y = p / screen_w / 2 in
+          Day.palette.(Char.to_int (Bytes.get fb ((y * Aof.Screen.width) + x)))
+      in
       Bytes.set rgb (3 * p) (Char.of_int_exn ((colour lsr 16) land 0xff));
       Bytes.set rgb ((3 * p) + 1) (Char.of_int_exn ((colour lsr 8) land 0xff));
       Bytes.set rgb ((3 * p) + 2) (Char.of_int_exn (colour land 0xff))
@@ -105,7 +152,7 @@ let run (module Day : Aof.Day_intf.S) input =
     Out_channel.output_bytes oc rgb;
     incr frames
   in
-  set "per_frame" (Bits.of_int ~width:4 (if !headless then 0 else !per_frame));
+  set "speed" (Bits.of_int ~width:4 (if !headless then 0 else !speed));
   set "clear" Bits.vdd;
   Cyclesim.cycle sim;
   set "clear" Bits.gnd;
@@ -116,33 +163,95 @@ let run (module Day : Aof.Day_intf.S) input =
   let idle = ref 0 in
   let drawn = ref false in
   let finished () = Bits.to_bool (get "finished") in
-  (* keep going after the answers are in until the visualiser has gone quiet *)
-  while not (finished () && !idle >= quiet) do
+  let write_enable = Cyclesim.out_port ~clock_edge:Before sim "write_enable" in
+  let event_waiting =
+    Cyclesim.out_port ~clock_edge:Before sim "event_waiting"
+  in
+  let layer_state = Cyclesim.out_port ~clock_edge:Before sim "layer_state" in
+  (* the layer circuit follows along a cycle at a time, so the text it holds is kept up
+     to date. x and y stay at 0 outside a render pass. *)
+  let follow () =
+    Option.iter layers ~f:(fun (ls, _) ->
+        Cyclesim.in_port ls "state" := !layer_state;
+        Cyclesim.cycle ls)
+  in
+  Option.iter layers ~f:(fun (ls, _) ->
+      Cyclesim.in_port ls "clear" := Bits.vdd;
+      Cyclesim.cycle ls;
+      Cyclesim.in_port ls "clear" := Bits.gnd);
+  let step () =
     if !cycles >= !max_cycles then (
       eprintf "gave up after %d cycles without finishing\n" !cycles;
       exit 1);
-    let tick = !idle = quiet in
-    set "tick" (Bits.of_bool tick);
-    if tick && !drawn then (
-      Option.iter video ~f:capture;
-      drawn := false);
+
+    follow ();
+
     Cyclesim.cycle sim;
     incr cycles;
-    if Bits.to_bool (get "write_enable") then (
+    if Bits.to_bool !write_enable then (
       let a = Bits.to_int (get "write_address") in
       if a < Bytes.length fb then
         Bytes.set fb a (Char.of_int_exn (Bits.to_int (get "write_data")));
       drawn := true;
       idle := 0)
+    else if not (Bits.to_bool !event_waiting || finished ()) then idle := 0
     else if !idle < quiet then incr idle
     else idle := 0
+  in
+
+  let render (ls, latency) =
+    let port name = Cyclesim.out_port ~clock_edge:Before ls name in
+    let r = port "r"
+    and g = port "g"
+    and b = port "b"
+    and opaque = port "opaque" in
+    let x = Cyclesim.in_port ls "x" and y = Cyclesim.in_port ls "y" in
+    let bits n w = Array.init n ~f:(Bits.of_int ~width:w) in
+    let xs = bits screen_w (Quartzite_drivers.Vga.Timing.x_bits timing) in
+    let ys = bits screen_h (Quartzite_drivers.Vga.Timing.y_bits timing) in
+    (* 4 bits a channel *)
+    let channel c = Bits.to_int !c * 17 in
+    let n = screen_w * screen_h in
+    for j = 0 to n + latency - 1 do
+      let p = Int.min j (n - 1) in
+      x := xs.(p % screen_w);
+      y := ys.(p / screen_w);
+      Cyclesim.cycle ls;
+      if j >= latency then
+        over.(j - latency) <-
+          (if Bits.to_bool !opaque then
+             (channel r lsl 16) lor (channel g lsl 8) lor channel b
+           else -1)
+    done;
+    x := xs.(0);
+    y := ys.(0)
+  in
+  (* if day has layers, it may keep moving after the answers are in, so give it another second
+     of frames in order to settle. Otherwise wait for the visualiser to go quiet. *)
+  let tail = ref fps in
+  (* layers are only drawn on every other one (assuming 30fps video). VGA still 60Hz. *)
+  let ticks = ref 0 in
+  while not (finished () && if has_layers then !tail = 0 else !idle >= quiet) do
+    let tick = !idle = quiet in
+    set "tick" (Bits.of_bool tick);
+    step ();
+    set "tick" Bits.gnd;
+    if tick then incr ticks;
+    if tick && ((has_layers && !ticks % 2 = 0) || ((not has_layers) && !drawn))
+    then (
+      Option.iter layers ~f:(fun l ->
+          render l;
+          if finished () then decr tail);
+      Option.iter video ~f:capture;
+      drawn := false)
   done;
   Option.iter video ~f:(fun oc ->
       if !drawn || !frames = 0 then capture oc;
       (* hold the last picture for a couple of seconds *)
-      for _ = 1 to 2 * fps do
-        capture oc
-      done;
+      if not has_layers then
+        for _ = 1 to 2 * fps do
+          capture oc
+        done;
       match Core_unix.close_process_out oc with
       | Ok () -> printf "wrote %s (%d frames)\n" !mp4 !frames
       | Error _ -> eprintf "ffmpeg failed\n");
@@ -167,8 +276,7 @@ let () =
     exit 2
   in
   if String.is_empty !input_file then die "-input is required";
-  if !per_frame < 0 || !per_frame > 15 then
-    die "-per_frame must be between 0 and 15";
-  match Day.find !day with
+  if !speed < 0 || !speed > 15 then die "-speed is 0 to 15, like the switches";
+  match Days.find !day with
   | None -> die (sprintf "no day %d" !day)
   | Some day -> run day (In_channel.read_all !input_file)

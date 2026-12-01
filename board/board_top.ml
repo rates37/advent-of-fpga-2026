@@ -2,7 +2,7 @@
 
 KEY0:       restart (same as a reset, but only for the engine)
 KEY1:       start, then in step mode one event per press
-SW3..SW0:   events per frame, 0 = full speed
+SW3..SW0    speed: 0 full, 1-7 one event every 64..1 frames, 8-15 2..9 a frame
 SW4:        step mode
 SW9:        show part 2 instead of part 1
 SW8..SW7:   which 6 digits of the 20-digit answer, 0 = the lowest 6
@@ -66,7 +66,7 @@ let create ?debounce_window (module Day : Aof.Day_intf.S) ~input scope
       ~pace:
         {
           frame_tick;
-          per_frame = concat_msb (List.map [ 3; 2; 1; 0 ] ~f:sw);
+          speed = concat_msb (List.map [ 3; 2; 1; 0 ] ~f:sw);
           step_mode;
           step = go;
         }
@@ -85,7 +85,11 @@ let create ?debounce_window (module Day : Aof.Day_intf.S) ~input scope
     |> Or_error.ok_exn
   in
   frame_tick <== tick;
-  let vga = Vga.of_layer pixel_clock (Vga.compose pixel_clock [ picture ]) in
+  let vga =
+    Vga.of_layer pixel_clock
+      (Vga.compose pixel_clock
+         (e.layers.create scope pixel_clock e.layers.state @ [ picture ]))
+  in
 
   let value = mux2 (sw (num_switches - 1)) e.part2.value e.part1.value in
   let bcd_busy = wire 1 in
