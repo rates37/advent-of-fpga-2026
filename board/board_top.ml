@@ -1,0 +1,119 @@
+(* A day's engine on the DE10-Lite:
+
+KEY0:       restart (same as a reset, but only for the engine)
+KEY1:       start, then in step mode one event per press
+SW3..SW0:   events per frame, 0 = full speed
+SW4:        step mode
+SW9:        show part 2 instead of part 1
+SW8..SW7:   which 6 digits of the 20-digit answer, 0 = the lowest 6
+LEDR0:      pixel clock PLL locked
+LEDR1:      running
+LEDR2/3:    part 1 / part 2 done
+LEDR4:      error (lathces)
+*)
+
+open! Base
+open Hardcaml
+open Signal
+open Quartzite
+module De10_lite = Quartzite_de10_lite.De10_lite
+module Vga = De10_lite.Peripherals.Vga
+module Dac = De10_lite.Peripherals.Vga_config.Dac
+module Pixel_clock = Quartzite_drivers.Vga.Pixel_clock
+module Board = Design.Make (De10_lite)
+open Board
+
+let timing = Quartzite_drivers.Vga.Timing.vga_640x480_60
+
+let message_policy =
+  Message_policy.combine Dac.message_policy
+  @@ Message_policy.create
+       [
+         Message_policy.allow 13024
+           ~because:"unused outputs (SDRAM, header, etc.) tied off/idle";
+         Message_policy.allow 13410
+           ~because:
+             "same thing for pins: unused LEDs, displays and peripheral pins";
+         Message_policy.allow 276027
+           ~because:
+             "the framebuffer is a dual-clock RAM. A pixel read while it's \
+              being written is wrong for one frame at most";
+       ]
+
+let create ?debounce_window (module Day : Aof.Day_intf.S) ~input scope
+    (i : Signal.t I.t) =
+  let module Engine = Aof.Engine.Make (Device) (Day) in
+  let domain = primary_domain i in
+  let key n =
+    Utilities.With_domain.key_pressed ?window:debounce_window ~domain
+      i.buttons.:(n)
+  in
+  let restart = key 0 in
+  let go = key 1 in
+  let sw n =
+    Utilities.With_domain.synchronizer
+      (module Device.Attribute)
+      ~domain i.switches.:(n)
+  in
+  let pixel_clock =
+    Pixel_clock.create (module Device.Pll) scope timing ~reference:domain
+  in
+  let frame_tick = wire 1 in
+  let engine_domain = { domain with clear = domain.clear |: restart } in
+  let step_mode = sw 4 in
+  let e =
+    Engine.create scope engine_domain ~input ~start:go
+      ~pace:
+        {
+          frame_tick;
+          per_frame = concat_msb (List.map [ 3; 2; 1; 0 ] ~f:sw);
+          step_mode;
+          step = go;
+        }
+  in
+  let {
+    Quartzite_drivers.Vga_framebuffer.Status.video = picture;
+    frame_tick = tick;
+    in_vertical_blank = _;
+  } =
+    Vga.Framebuffer.layer_with_status
+      (module Device)
+      pixel_clock ~write_clock:i.clock ~width:Aof.Screen.width
+      ~height:Aof.Screen.height ~bpp:Aof.Screen.bpp
+      ~palette:(Array.map Day.palette ~f:Vga.of_rgb24)
+      ~write:e.write
+    |> Or_error.ok_exn
+  in
+  frame_tick <== tick;
+  let vga = Vga.of_layer pixel_clock (Vga.compose pixel_clock [ picture ]) in
+
+  let value = mux2 (sw (num_switches - 1)) e.part2.value e.part1.value in
+  let bcd_busy = wire 1 in
+  let digits, busy = Aof.Bcd.create domain ~start:~:bcd_busy ~value in
+  bcd_busy <== busy;
+  let page = concat_msb [ sw (num_switches - 2); sw (num_switches - 3) ] in
+  let shown =
+    List.init num_seven_segment ~f:(fun d ->
+        mux page
+          (List.init 4 ~f:(fun p ->
+               Option.value
+                 (List.nth digits ((p * num_seven_segment) + d))
+                 ~default:(zero 4))))
+  in
+  let error =
+    reg_fb (Domain.reg_spec engine_domain) ~width:1 ~f:(fun x -> x |: e.error)
+  in
+  let locked = ~:((Pixel_clock.domain pixel_clock).clear) in
+  {
+    empty_output with
+    leds =
+      uresize
+        (concat_msb [ error; e.part2.valid; e.part1.valid; e.running; locked ])
+        num_leds;
+    seven_segment =
+      Displays.of_alist
+        (module Signal)
+        ~count:num_seven_segment
+        [ (0, List.map shown ~f:Seven_segment.of_hex_nibble) ];
+  }
+  |> O.update_peripherals ~f:(fun p -> { p with vga })
