@@ -29,31 +29,6 @@ module Event = struct
   [@@deriving hardcaml]
 end
 
-let digit v i = select v ((4 * i) + 3) (4 * i)
-let num_digits v = width v / 4
-
-(* mos significant digit first, as tuple of (digit, is leading zero) *)
-let decimal v =
-  List.init (num_digits v) ~f:(fun c ->
-      let i = num_digits v - 1 - c in
-      (digit v i, if i = 0 then gnd else select v (width v - 1) (4 * i) ==:. 0))
-
-let decimal_chars v =
-  List.map (decimal v) ~f:(fun (d, blank) ->
-      mux2 blank (of_char ' ') (of_char '0' |: uresize d 8))
-
-let to_bcd v ~digits =
-  List.fold (bits_msb v)
-    ~init:(zero (4 * digits))
-    ~f:(fun acc b ->
-      let adjusted =
-        concat_lsb
-          (List.init digits ~f:(fun i ->
-               let d = digit acc i in
-               mux2 (d >=:. 5) (d +:. 3) d))
-      in
-      concat_msb [ select adjusted ((4 * digits) - 2) 0; b ])
-
 let no_id = ones id_bits
 let top_empty = (zero count_bits, no_id)
 let bottom_empty = (ones count_bits, no_id)
@@ -330,7 +305,7 @@ let visualiser _ (domain : Quartzite.Domain.t)
                             when_
                               (select head.value 3 0 ==:. k)
                               [
-                                i <-- to_bcd e.id ~digits:3;
+                                i <-- Aof.Decimal.of_binary e.id ~digits:3;
                                 f <-- concat_msb [ e.in_top; e.in_bottom ];
                               ])));
                   head <-- head.value +:. 1;
@@ -390,9 +365,9 @@ let visualiser _ (domain : Quartzite.Domain.t)
       mux r (Array.to_list lists |> List.map ~f:(fun (_, i) -> i.value))
     in
     let chars =
-      decimal_chars (to_bcd id ~digits:3)
+      Aof.Decimal.(chars (of_binary id ~digits:3))
       @ List.map [ ' '; 'x'; ' ' ] ~f:of_char
-      @ decimal_chars (to_bcd count ~digits:5)
+      @ Aof.Decimal.(chars (of_binary count ~digits:5))
     in
     let right = r >=:. 3 in
     at
@@ -405,7 +380,7 @@ let visualiser _ (domain : Quartzite.Domain.t)
   let answer_char =
     let second = n.value >=:. 10 in
     let c = uresize (mux2 second (n.value -:. 10) n.value) 4 in
-    let chars p = decimal_chars (concat_lsb p) in
+    let chars p = Aof.Decimal.chars (concat_lsb p) in
     at (k 12)
       (mux2 second (k 54) (k 14) +: uresize c 7)
       (mux c (List.map2_exn (chars p2) (chars p1) ~f:(mux2 second)))
@@ -464,8 +439,8 @@ let visualiser _ (domain : Quartzite.Domain.t)
           (* three 16 pixel digit cells from 8 to 55 *)
           let lx = local -:. 8 in
           let cell = select lx 5 4 in
-          let digit = mux cell (List.map (decimal id) ~f:fst) in
-          let blank = mux cell (List.map (decimal id) ~f:snd) in
+          let digit = mux cell (List.map (Aof.Decimal.digits id) ~f:fst) in
+          let blank = mux cell (List.map (Aof.Decimal.digits id) ~f:snd) in
           let in_text =
             on_card &: (local >=:. 8) &: (local <:. 56) &: (y >=:. text_top)
             &: (y <:. text_top + 32)
