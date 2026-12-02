@@ -1,5 +1,13 @@
+(include_subdirs unqualified)
+
 (library
  (name days)
- (libraries base hardcaml quartzite quartzite.drivers aof)
+ (libraries
+  base
+  hardcaml
+  quartzite
+  quartzite.drivers
+  quartzite.de10_lite
+  aof)
  (preprocess
   (pps ppx_hardcaml ppx_jane)))
