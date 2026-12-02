@@ -18,7 +18,7 @@ let input_file = ref ""
 let headless = ref false
 let mp4 = ref ""
 let vcd = ref ""
-let speed = ref 1
+let speed = ref 15
 let max_cycles = ref 50_000_000
 
 let args =
