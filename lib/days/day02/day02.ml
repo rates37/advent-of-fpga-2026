@@ -129,8 +129,9 @@ let solver _ (domain : Quartzite.Domain.t) ~(input : Aof.Input_stream.t)
                   steps <-- hop;
                   total <-- total.value +: uresize hop total_bits;
                   proc
-                    (Array.to_list (Array.mapi counts ~f:(fun i n ->
-                         when_ (q ==:. i) [ n <-- n.value -:. 1 ])));
+                    (Array.to_list
+                       (Array.mapi counts ~f:(fun i n ->
+                            when_ (q ==:. i) [ n <-- n.value -:. 1 ])));
                   sm.set_next Send;
                 ]
                 [ finished <--. 1; sm.set_next Done ];
@@ -164,16 +165,204 @@ let timing = Quartzite_drivers.Vga.Timing.vga_640x480_60
 let rgb = [ 0xff5555; 0xffaa00; 0xffff55; 0x55ff55; 0x5599ff; 0xaa55ff ]
 
 (* centres for dots *)
-let dots = []
-let labels = []
+let dots =
+  [
+    (320, 128, 6, 36);
+    (424, 188, 11, 56);
+    (424, 308, 19, 56);
+    (320, 368, 24, 36);
+    (216, 308, 19, 19);
+    (216, 188, 11, 19);
+  ]
 
-module Overlay = struct end
-module Vis_state = struct end
+let labels =
+  [
+    (2, 22, "    Day 2: Fulminating Farmland    ");
+    (28, 6, "Part 1:");
+    (* spaces clear the last run's answer if resetting, since the text RAM isn't reset *)
+    (28, 46, "Part 2:            ");
+  ]
 
-(* dummy visualiser: accepts every event and draws nothing, so the solver can be
-   tested without a screen *)
-let visualiser _ (_domain : Quartzite.Domain.t) ~event:_ ~frame_tick:_ =
-  Aof.Day_intf.null_visualiser
+module Overlay = struct
+  type 'a t = {
+    at : 'a; [@bits 3]
+    text_row : 'a; [@bits 5]
+    text_col : 'a; [@bits 7]
+    text_char : 'a; [@bits 8]
+    text_enable : 'a;
+  }
+  [@@deriving hardcaml]
+end
+
+module Vis_state = struct
+  type t = Labels | Idle | Text | Move
+  [@@deriving sexp_of, compare ~localize, enumerate]
+end
+
+let visualiser _ (domain : Quartzite.Domain.t)
+    ~(event : Signal.t Event.t Aof.Stream.t) ~frame_tick =
+  let spec = Quartzite.Domain.reg_spec domain in
+  let open Always in
+  let sm = State_machine.create (module Vis_state) spec in
+  let v w = Variable.reg spec ~width:w in
+  let n = v 6 in
+  let at = v 3 in
+  let target = v 3 in
+  let steps = v 3 in
+  let timer = v 2 in
+  let part2 = v 1 in
+  let counts = Array.init 6 ~f:(fun _ -> v count_bits) in
+  let e = event.data in
+  let total = v 17 in
+  let label_chars =
+    List.concat_map labels ~f:(fun (row, col, s) ->
+        String.to_list s |> List.mapi ~f:(fun i c -> (row, col + i, of_char c)))
+  in
+  (* counts by each dot, then the total *)
+  let fields =
+    List.concat_mapi
+      (List.map dots ~f:(fun (_, _, row, col) -> (row, col)) @ [ (28, 14) ])
+      ~f:(fun i (row, col) -> List.init 5 ~f:(fun j -> (i, j, row, col + j)))
+  in
+
+  (* value picked a cycle ahead and registered, so its conversion starts from register
+     everything else follows [nd] a cycle behind [n] *)
+  let nd = reg spec n.value in
+  let value =
+    reg spec
+      (mux
+         (mux n.value
+            (List.map fields ~f:(fun (i, _, _, _) -> of_int ~width:3 i)))
+         (List.map (Array.to_list counts) ~f:(fun c -> uresize c.value 17)
+         @ [ total.value ]))
+  in
+  let pick f = mux nd (List.map fields ~f) in
+  let digit = pick (fun (_, j, _, _) -> of_int ~width:3 j) in
+  let step last next =
+    [
+      n <-- n.value +:. 1;
+      when_ (n.value ==:. last) [ n <--. 0; sm.set_next next ];
+    ]
+  in
+  compile
+    [
+      sm.switch
+        [
+          (Labels, step (List.length label_chars - 1) Text);
+          ( Idle,
+            [
+              when_ event.valid
+                [
+                  proc
+                    (Array.to_list
+                       (Array.mapi counts ~f:(fun i c -> c <-- e.counts.(i))));
+                  total <-- uresize e.total 17;
+                  target <-- e.at;
+                  steps <-- e.steps;
+                  part2 <-- e.part2;
+                  when_ (e.part2 &: ~:(part2.value)) [ at <--. 0 ];
+                  sm.set_next Text;
+                ];
+            ] );
+          (Text, step (List.length fields - 1) Move);
+          ( Move,
+            [
+              if_
+                (steps.value ==:. 0 |: event.valid)
+                [ at <-- target.value; steps <--. 0; sm.set_next Idle ]
+                [
+                  when_ frame_tick
+                    [
+                      timer <-- timer.value +:. 1;
+                      when_ (timer.value ==:. 3)
+                        [
+                          at <-- mux2 (at.value ==:. 5) (zero 3) (at.value +:. 1);
+                          steps <-- steps.value -:. 1;
+                        ];
+                    ];
+                ];
+            ] );
+        ];
+    ];
+  let at_ row col c = concat_msb [ of_int ~width:5 row; col; c ] in
+  let label =
+    mux nd
+      (List.map label_chars ~f:(fun (row, col, c) ->
+           at_ row (of_int ~width:7 col) c))
+  in
+  let field =
+    let chars = Aof.Decimal.(chars (of_binary value ~digits:5)) in
+    let col = pick (fun (_, _, _, col) -> of_int ~width:7 col) in
+    let col =
+      col +: mux2 (part2.value &: (nd >=:. 30)) (of_int ~width:7 40) (zero 7)
+    in
+    concat_msb
+      [ pick (fun (_, _, row, _) -> of_int ~width:5 row); col; mux digit chars ]
+  in
+  (* register path to text RAM since long path *)
+  let text = reg spec (mux2 (reg spec (sm.is Labels)) label field) in
+  let state =
+    Overlay.Of_signal.pack
+      {
+        Overlay.at = at.value;
+        text_row = select text 19 15;
+        text_col = select text 14 8;
+        text_char = select text 7 0;
+        text_enable = reg spec (reg spec (sm.is Labels |: sm.is Text));
+      }
+  in
+  let create scope pixel_clock state =
+    let o = Overlay.Of_signal.unpack state in
+    let text =
+      Vga.Text_mode.layer ~foreground:0xaaaaaa
+        (module Quartzite_de10_lite.De10_lite.Device)
+        scope pixel_clock ~write_clock:domain.clock
+        ~write:
+          {
+            Quartzite_drivers.Vga_text_mode.Write.row = o.text_row;
+            column = o.text_col;
+            character = o.text_char;
+            enable = o.text_enable;
+          }
+        ~scroll:(zero 5)
+    in
+    let pspec =
+      Quartzite.Domain.reg_spec
+        (Quartzite_drivers.Vga.Pixel_clock.domain pixel_clock)
+    in
+    let wheel =
+      Quartzite_drivers.Vga.Layer.build timing ~latency:1 ~f:(fun ~x ~y ->
+          let at = reg pspec ~enable:(x ==:. 0 &: (y ==:. 0)) o.at in
+          let near cx cy r =
+            x >=:. cx - r &: (x <:. cx + r) &: (y >=:. cy - r) &: (y <:. cy + r)
+          in
+          let colour c = of_int ~width:24 c in
+          let dot, dot_colour =
+            List.fold2_exn dots rgb
+              ~init:(gnd, colour 0)
+              ~f:(fun (any, col) (cx, cy, _, _) c ->
+                let hit = near cx cy 10 in
+                (any |: hit, mux2 hit (colour c) col))
+          in
+          let robot =
+            mux at
+              (List.map dots ~f:(fun (cx, cy, _, _) ->
+                   near cx cy 16 &: ~:(near cx cy 13)))
+          in
+          let d s = reg pspec s in
+          {
+            Quartzite_drivers.Vga.Layer.colour =
+              Vga.of_rgb24_signal (d (mux2 robot (colour 0xffffff) dot_colour));
+            opaque = d (dot |: robot);
+          })
+    in
+    [ wheel; text ]
+  in
+  {
+    Aof.Day_intf.event_ready = sm.is Idle;
+    write = Aof.Screen.no_write;
+    layers = { state; create };
+  }
 
 let reference input =
   let program =
