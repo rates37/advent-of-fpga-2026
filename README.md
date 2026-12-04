@@ -121,7 +121,99 @@ user@machine ~/advent-of-fpga-2026 $ quartzite program -sof ../quartus_build/day
 
 ## Day 1: Dusty Shed
 
-todo
+Day 1's problem gives a newline-separated list of integers representing container IDs. Part 1 asks for the product of the three most common IDs, and part 2 asks for the product of the three least common IDs.
+
+### Solution Overview:
+
+All IDs were under 1000, so my solution uses a 1024-entry table in BRAM to count the number of occurrences of each ID. A line of input (an ID) loops through four states:
+
+- Parse: builds the ID one digit at a time, `id * 10 + digit`, reading input character by character. The multiplication is implemented as `((id << 3) + (id << 1))`.
+- Read, Write: Is a read-modify-write operation on the frequency table. The table has a 1-cycle latency so it takes one cycle to read `counts[id]`, and another to write the incremented value back.
+- Scan: Walks through the whole table 0-999, one ID per cycle, and rebuilds both lists of the three most and least common IDs. This is done every time a new ID is read, so the visualisation can be updated as the input is read (rather than reading the entire input before any visualisation)
+- Send: Holds the event valid until the visualiser has accepted/taken it
+
+I wanted the visualisation to show the top 3 and bottom 3 while the input is being read. For visualisation purposes, the entire frequency table takes ~$\mathcal{O}(1000)$ cycles to be scanned, which when running at the board's 50MHz clock rate, is just a few tens of microseconds, which is fast enough to be unnoticeable.
+
+During the scan cycle, the next `(count, id)` tuple is fetched from the frequency table and is compared against the current top 3 and bottom 3 lists to determine if it should be inserted into either sorted list. Because the lists are sorted, 3 comparators (per list) can be used to efficiently find the correct insertion point.
+
+```ocaml
+let insert ~fewer l n =
+  let better (c, i) (c', i') = (if fewer then c <: c' else c >: c') |: (c ==: c' &: (i <: i')) in
+  let pick s (c, i) (c', i') = (mux2 s c c', mux2 s i i') in
+  match l with
+  | [ a0; a1; a2 ] ->
+      let b0 = better n a0 and b1 = better n a1 and b2 = better n a2 in
+      [ pick b0 n a0; pick b0 a0 (pick b1 n a1); pick b1 a1 (pick b2 n a2) ]
+  | _ -> assert false
+```
+
+`pick s x y` picks between two `(count, id)` pairs. For example, slot 1 takes the old slot 0 if the new entry beat slot 0 (i.e., everything shifts down). The same function used for both lists (part 1 and part 2), with `~fewer` choosing the direction of the comparison.
+
+
+
+### Visualisation:
+
+The event struct for this visualisation contains:
+
+```ocaml
+module Event = struct
+  (* one event per line of input: the ID just read, both produts (p1 and p2), and their lists *)
+  type 'a t = {
+    id : 'a; [@bits id_bits]                                (* The ID just read *)
+    in_top : 'a;                                            (* 1 if the ID is in the top 3, 0 otherwise *)
+    in_bottom : 'a;                                         (* 1 if the ID is in the bottom 3, 0 otherwise *)
+    top_id : 'a array; [@length 3] [@bits id_bits]          (* IDs of the top 3 *)
+    top_count : 'a array; [@length 3] [@bits count_bits]    (* Counts of the top 3 *)
+    bottom_id : 'a array; [@length 3] [@bits id_bits]       (* IDs of the bottom 3 *)
+    bottom_count : 'a array; [@length 3] [@bits count_bits] (* Counts of the bottom 3 *)
+    p1 : 'a; [@bits 30]
+    p2 : 'a; [@bits 30]
+  }
+  [@@deriving hardcaml]
+end
+```
+
+The visualisation for this day is shown below:
+
+<!-- TODO: picture -->
+
+As each ID is read, a card is displayed on screen, moving in from the right side. The card is coloured green if it was in the top 3 as it was read in, and red if it was in the bottom 3. The layer maintains a ring of the last 16 IDs that were read in, their colours, and their scroll position. Each pixel can identify the card it is inside from `(x + scroll) / 64`, which is the top bits since the cards are 64 pixels wide, then looks up the ID in the ring and then reads the pixels for its digit text using quartzite's font. This day doesn't use the pixel buffer, and instead just re-draws directly every frame using this combinational logic.
+
+```ocaml
+let world = uresize x 24 +: shown in            (* shown is the scroll position *)
+let k = srl world 6 -:. 10 in                   (* which card, 64 pixels each *)
+let local = select world 5 0 in                 (* where on that card *)
+let id = mux (select k 3 0) (Array.to_list o.ids) in
+let on_card = exists &: (local >=:. 4) &: (local <:. 60) &: (* ...and inside the belt *) ... in
+```
+The digits use quartzite's `Font_8x16`, build into a constant table at build time. Roughly:
+
+```ocaml
+...
+let font_row = mux
+    (concat_msb [ digit; select (y -:. text_top) 4 1 ])
+    (List.init 160 ~f:(fun a ->
+        let glyph = Quartzite_drivers.Font_8x16.glyphs.(Char.to_int '0' + (a / 16)) in
+        of_int ~width:8 (Char.to_int glyph.[a % 16])))
+let ink = d in_text &: mux (d (select lx 3 1)) (bits_msb (d font_row))
+```
+
+As the cards move, they have a smooth scroll easing animation, so the belt slows down as it approaches the target scroll position (instead of snapping in a single frame). The ease is implemented roughly as below, where every frame tick, the scroll position moves an eighth of the way to where it needs to be plus 1 pixel.
+
+```ocaml
+let target = uresize (concat_msb [ head.value; zero 6 ]) 24 in   (* newest card * 64 *)
+let lag = target -: pos.value in
+...
+when_ frame_tick [ pos <-- pos.value +: srl lag 3 +: uresize (lag <>:. 0) 24 ]
+```
+
+Moving a fixed fraction of the remaining distance each frame is exponential easing (fast when far away, slower as it gets closer to the target). The 8th is calculated just using `lag >> 3`, so no divider needed. The extra pixel is because `lag >> 3` is 0 once it's within 8 pixels, so this ensures it doesn't get truncated to 0 before arriving at the target location.
+
+The text on the rest of the display is quartzite's `Text_mode` layer, which is a 80x30 grid of characters in a small RAM. After every line, the visualiser rewrites all 6 list rows (approx 78 characters), which is simpler/quicker than identifying which ones changed and tracking that part of the state.
+
+<!-- TODO: Video or GIF -->
+
+### Synthesis Report Overview:
 
 ## Day 2: Fulminating Farmland
 
