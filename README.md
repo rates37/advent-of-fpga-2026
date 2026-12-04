@@ -12,6 +12,8 @@ My goal this year is to be able to watch a visualisation of each puzzle get solv
 | 2   | Robot going round hexagon of waypoints                   | 1,632          | 61.0 MHz               |
 | 3   | The map with every square's corners lit up as it's found | 7,380          | 58.4 MHz               |
 
+Note: A minimum of 50MHz is targeted because the DE10-lite's on-board clock is 50MHz.
+
 # How It Works
 
 Each day is one hardware design that solves both parts of the puzzle, and they all share the same general structure. The puzzle input streams from a ROM (containing the ASCII representation of the puzzle's input) into the solver module. The solver sends "events" describing each step that it takes to the "visualiser" module. The rate at which these events stream out is controlled by the "pacer" module, which decides how many events are emitted per video frame(s) - this lets the user control the speed of the visualisation independently of the solver's internal/max speed. The visualiser takes these events and converts them into pixels for the VGA output to display.
@@ -66,7 +68,54 @@ All handshakes are the same. Data moves on a clock edge where both `valid` (from
 
 # How to Run
 
-todo
+## Setup:
+
+You need Ocaml 5.1+, Hardcaml v0.17, and quartzite 0.1.0. Quartus is also required to program the board. (Quartus Prime Lite 18.1 used for development):
+
+```sh
+$ opam pin add quartzite git+https://github.com/rates37/quartzite#v0.1.0
+
+$ quartzite doctor
+```
+
+`quartzite doctor` checks that it can find a Quartus installation and that the board is detected.
+
+## Simulating:
+
+```sh
+user@machine ~/advent-of-fpga-2026 $ dune exec sim/sim.exe -- -day 1 -input inputs/examples/day01.txt -mp4 day01.mp4
+part 1 ...
+part 2 ...
+... cycles
+```
+
+Use the `-headless` flag for the simulator to run without creating a video (runs much faster).
+
+## Programming Board:
+
+```sh
+# Build / generate the Verilog artifacts, Quartus project, and Compile it
+user@machine ~/advent-of-fpga-2026 $ dune exec bin/de10_lite.exe -- -day 1 -input inputs/day01.txt -emit-project ../quartus_build/day01 -compile
+
+# Program the board with the generated bitstream
+user@machine ~/advent-of-fpga-2026 $ quartzite program -sof ../quartus_build/day01/output_files/day01.sof
+```
+
+## Controls:
+
+| Control  | Description                                                                              |
+| -------- | ---------------------------------------------------------------------------------------- |
+| KEY1     | start the run / step through one event (if in step mode)                                 |
+| KEY0     | reset/restart                                                                            |
+| SW3..SW0 | speed: 0 = full, 1-7 = one event every 64, 32 ... 1 frames, 8-15 = 2 to 9 events a frame |
+| SW4      | step mode (up = enabled)                                                                 |
+| SW9      | show part 2 on the displays instead of part 1                                            |
+| SW8..SW7 | which six digits of the answer to show (0 = the lowest six)                              |
+| LEDR0    | the VGA pixel clock is running                                                           |
+| LEDR1    | solving                                                                                  |
+| LEDR2    | part 1 done                                                                              |
+| LEDR3    | part 2 done                                                                              |
+| LEDR4    | the solver flagged an error (e.g. malformed input)                                       |
 
 # Discussion
 
