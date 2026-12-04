@@ -9,3 +9,4 @@ inputs/*
 *.vcd
 
 quartus/
+*.bkp
