@@ -149,8 +149,6 @@ let insert ~fewer l n =
 
 `pick s x y` picks between two `(count, id)` pairs. For example, slot 1 takes the old slot 0 if the new entry beat slot 0 (i.e., everything shifts down). The same function used for both lists (part 1 and part 2), with `~fewer` choosing the direction of the comparison.
 
-
-
 ### Visualisation:
 
 The event struct for this visualisation contains:
@@ -186,6 +184,7 @@ let local = select world 5 0 in                 (* where on that card *)
 let id = mux (select k 3 0) (Array.to_list o.ids) in
 let on_card = exists &: (local >=:. 4) &: (local <:. 60) &: (* ...and inside the belt *) ... in
 ```
+
 The digits use quartzite's `Font_8x16`, build into a constant table at build time. Roughly:
 
 ```ocaml
@@ -214,6 +213,15 @@ The text on the rest of the display is quartzite's `Text_mode` layer, which is a
 <!-- TODO: Video or GIF -->
 
 ### Synthesis Report Overview:
+
+| Metric                             | Usage    |
+| ---------------------------------- | -------- |
+| Logic Elements                     | 3,336    |
+| Registers                          | 1,488    |
+| Embedded Multiplier 9-bit elements | 12       |
+| Restricted Fmax (Slow 1200mV 85C)  | 50.2 MHz |
+
+Note: M9K (memory) usage depends on input size.
 
 ## Day 2: Fulminating Farmland
 
