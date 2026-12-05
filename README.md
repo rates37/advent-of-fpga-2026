@@ -225,7 +225,106 @@ Note: M9K (memory) usage depends on input size.
 
 ## Day 2: Fulminating Farmland
 
-todo
+Day 2's problem gives a series of characters in "roygbv" as input. A robot is on a set of waypoints in the cyclic order red, orange, yellow, green, blue, violet. Each character from the input represents the next position to move to. Part 1 is to find the distance the robot travels, and part 2 is to determine the maximum distance possible to travel if the order of characters (the program) can be reordered.
+
+### Solution Overview:
+
+The waypoints are cyclic, so we only need to track the robot's location mod6 (it's always on a waypoint and the waypoints are cyclically repeating). Movement is always forwardws, so movement from colour `p` to colour `c` is `((c-p-1) % 6) + 1` steps. Moving to the colour that the robot is currently on is a full cycle (6), it must move every turn. The current colour can be represented as an integer from 0 to 5, thus fitting in a 3-bit register/wire.
+
+To calculate the distance travelled when moving from `p` to `c`, instead of using subtractor/modulo hardware, since there are only $2^{3+3} = 2^6 = 64$ possible input bit combinations (3 bits for `p` and 3 bits for `c`), we can just precompute all jumps and store them in a 64-entry lookup table:
+
+```ocaml
+(* from p to colour c is ((c - p - 1) mod 6) + 1, looked up on c and p together *)
+let dist = mux
+    (c @: p.value)
+    (List.init 64 ~f:(fun i -> of_int ~width:3 ((((i / 8) - (i % 8) + 11) % 6) + 1)))
+```
+
+This list is evaluated by Hardcaml (at build time).
+
+For part 2, to reorder the input characters to maximise the distance travelled, instead of storing all the characters, we only need to store the frequency of each character, which can be done in parallel with reading the input (in part 1). For a colour `p`, the longest move is to `p` (itself), since that would be 6 steps, the second longest would be to `p-1` (5 steps), and so on, around the circle backwards. So each step tries `p`, `p-1`, `p-2`, ..., `p-5` in that order and takes one from the first colour that has any left.
+
+In hardware, for each of the six offsets, a mux on `p` picks out whether colour `p-k` has a count left, and a priority chain takes the smallest `k` that has a non-zero count. This is all in combinational logic. Then the same distance table (from part 1) gives the hop, and that colour's frequency count is decremented by 1.
+
+```ocaml
+(* the nearest colour with any left, looking back from p. Folding from k = 5 down to 0
+   means the last (smallest) k with a count left wins *)
+let found, q, hop =
+  List.fold (List.range 5 (-1) ~stride:(-1)) ~init:(gnd, zero 3, zero 3)
+    ~f:(fun (found, q, hop) k ->
+      let col = mux p.value (List.init 6 ~f:(fun i -> of_int ~width:3 ((i - k + 6) % 6))) in
+      let left = mux col (List.map counts ~f:(fun c -> c.value <>:. 0)) in
+      (found |: left, mux2 left col q, mux2 left (of_int ~width:3 (6 - k)) hop))
+```
+
+Once every count is zero, part 2 is finished.
+
+Note: this can be solved even faster, since every `p` left is a move of 6 steps back to `p`, so instead of decrementing the count by one each cycle, we could just multiply the count by 6, set that count to 0, and proceed, which would make part 2's solution $\mathcal{O}(1)$. However, for visualisation purposes (discussed below), it looks much better to still show the robot's movements.
+
+### Visualisation:
+
+The solver module emits events in the form:
+
+```ocaml
+type 'a t =
+  { part2 : 'a;
+    at : 'a; [@bits 3]                      (* the colour the robot ends up on *)
+    steps : 'a; [@bits 3]                   (* how many dots it moved to get there *)
+    counts : 'a array; [@length 6] [@bits count_bits]
+    total : 'a; [@bits total_bits] }
+```
+
+- `at` is the colour the robot ends up on after making the move
+- `steps` is how many steps the robot has moved in this instruction
+- `counts` is the array of frequency counts for each colour
+- `total` is the total number of steps taken so far
+
+`at` is technically redundant, as knowing the current position and the number of `steps`, the destination position can be trivially calculated. However including the `at` field means if the visualisation is interrupted or dropped, the final position of the robot is still known.
+
+It is visualised as shown below:
+
+<p align="center">
+<img src="docs/img/day02.png" width="900">
+</p>
+
+The waypoints are drawn in a circular layout, with each colour represented as a dot/square around the corners of a hexagon, and the robot's position is shown by drawing a white box around the current waypoint.
+
+The animation plays for part 1 first. Each instruction moves the box around the hexagon one dot at a time to its target, and that colour's count goes up, so by the end of part 1, the counts reflect the total number of times each colour has been visited, ready for part 2. Part 2 then moves the robot back to red, and animates the greedy reordering of the input characters, one instruction at a time.
+
+The visualisation is implemented as layers. The dots and the box are one layer that, for each pixel, checks `x` and `y` against the six fixed dot squares and the box's square. The box's position is a waypoint index (0 to 5). Each event contains where the robot ends up, and how many steps it took. The visualiser then moves the index along one dot every 4 frames until it gets there.
+
+If the next event arrives before the animation has reached the `at` (final destination for that animation), the robot jumps striaght to the `at`, so the next event may begin animating.
+
+```ocaml
+let near cx cy r = x >=:. cx - r &: (x <:. cx + r) &: (y >=:. cy - r) &: (y <:. cy + r) in
+let robot = mux at (List.map dots ~f:(fun (cx, cy, _, _) -> near cx cy 16 &: ~:(near cx cy 13))) in
+```
+
+The dots are constants, so each `near` is just 4 comparisons:
+
+```ocaml
+(* centres for dots *)
+let dots =
+  [
+    (320, 128, 6, 36);
+    (424, 188, 11, 56);
+    (424, 308, 19, 56);
+    (320, 368, 24, 36);
+    (216, 308, 19, 19);
+    (216, 188, 11, 19);
+  ]
+```
+
+The box is the difference of two squares, 16 and 13 pixels from the centre respectively.
+
+### Synthesis Report Overview:
+
+| Metric                             | Usage    |
+| ---------------------------------- | -------- |
+| Logic Elements                     | 1,632    |
+| Registers                          | 794      |
+| Embedded Multiplier 9-bit elements | 0        |
+| Restricted Fmax (Slow 1200mV 85C)  | 61.0 MHz |
 
 ## Day 3: Foggy Forest
 
