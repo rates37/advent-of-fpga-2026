@@ -328,7 +328,59 @@ The box is the difference of two squares, 16 and 13 pixels from the centre respe
 
 ## Day 3: Foggy Forest
 
-todo
+Day 3's problem gave a grid of '.' (empty) and '#' (trees). Part 1 asks for the number of squares that can be formed on the grid such that all four corners are trees. Part 2 extends this by allowing any angle for the squares, not just vertical/horizontally aligned ones.
+
+### Solution Overview:
+
+This can be solved by identifying a square by its left-most corner, and the side going from there upward and to the right ((dx, dy) with dx >= 1 and dy >= 0). Vertically aligned squares are just the dy = 0 case. With `r` as the square's top row and `s = dx + dy`, the four corners are:
+
+| corner | row    | col    |
+| ------ | ------ | ------ |
+| top    | r      | x + dy |
+| right  | r + dy | x + s  |
+| bottom | r + s  | x + dx |
+| left   | r + dx | x      |
+
+This is illustrated in the diagram below:
+
+<p>
+  <img src="docs/img/day03_square_diagram.png" width=640>
+</p>
+
+For a given `r`, `dx`, and `dy`, the only free variable is `x`. Storing the map in a RAM where each line is a word (with the number of bits equal to the dimensions of the grid). To check a shape, read the four rows that its corners are in, and shift each one right by its column offset (i.e., `dy`, `s`, `dx`, and `0`) so that every corner's tree lines up on bit `x`, and AND the four words together.
+
+Every bit that is still set after the AND corresponds to a unique square. Taking a popcount adds up every square of that shape on those rows at once. This is shown in the example below:
+
+<p>
+  <img src="docs/img/day_3_bit_trick.png" width=480>
+</p>
+
+In hardware this requires:
+
+* Four copies of the map, one per corner, so all four rows can be fetched in the same cycle. This uses less than a tenth of the available M9K memory on the DE10-lite.
+* Three barrel shifters to dynamically shift each fetched row
+* A popcount, which was registered because a combinational adder for the ~140 bits of input on the real puzzle is far too deep to meet timing
+
+```ocaml
+let rows =
+  List.map [ r; r +: dy; r +: s; r +: dx ] ~f:(fun a ->
+    (Ram.create ~size:160 ~write_ports:[| (* the same row into all four *) |]
+       ~read_ports:[| { read_clock; read_address = a; read_enable = vdd } |] ()).(0))
+in
+let shifted = List.map2_exn rows [ dy; s; dx; zero 8 ] ~f:(fun q by -> reg spec (log_shift srl q by)) in
+(* Count *)  cells <-- List.reduce_exn shifted ~f:( &: );
+(* Step *)   part2 <-- part2.value +: uresize (popcount cells.value) 32;
+             when_ (dy ==:. 0) [ part1 <-- part1.value +: uresize (popcount cells.value) 32 ];
+```
+
+This is a 4-cycle loop per shape; read, shift, AND and count, add and step. It could have been pipelined down to a single cycle per shape, but whenever a shape finds anything, the visualiser takes far longer than 4 cycles to draw it, so it was not a meaningful optimisation.
+
+The solver "loops" over `r`, then `s = dx + dy`, then `dx`. The largest square starting at row `r` has `s <= height - 1 - r`, and its corners also need to fit within the grid, so `s <= width - 1`. Approximately, this is $\text{rows}^3 / 6$ shapes, which is about 2.5M clock cycles for a 150x150 map.
+
+
+### Visualisation:
+
+### Synthesis Report Overview:
 
 # Repo Layout
 

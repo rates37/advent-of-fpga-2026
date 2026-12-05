@@ -10,3 +10,4 @@ inputs/*
 
 quartus/
 *.bkp
+*.dtmp
