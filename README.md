@@ -343,7 +343,7 @@ This can be solved by identifying a square by its left-most corner, and the side
 
 This is illustrated in the diagram below:
 
-<p>
+<p align="center">
   <img src="docs/img/day03_square_diagram.png" width=640>
 </p>
 
@@ -351,7 +351,7 @@ For a given `r`, `dx`, and `dy`, the only free variable is `x`. Storing the map 
 
 Every bit that is still set after the AND corresponds to a unique square. Taking a popcount adds up every square of that shape on those rows at once. This is shown in the example below:
 
-<p>
+<p align="center">
   <img src="docs/img/day_3_bit_trick.png" width=480>
 </p>
 
@@ -380,7 +380,55 @@ The solver "loops" over `r`, then `s = dx + dy`, then `dx`. The largest square s
 
 ### Visualisation:
 
+There are two kinds of events, both in the same shared record:
+
+```ocaml
+type 'a t =
+  { is_row : 'a;                   (* a row of the map, or a shape that found squares *)
+    width : 'a; [@bits 8]
+    height : 'a; [@bits 8]
+    r : 'a; [@bits 8]              (* the row, or the shape's top row *)
+    dx : 'a; [@bits 8]
+    dy : 'a; [@bits 8]
+    cells : 'a; [@bits 160]        (* the row's trees, or one bit per square found *)
+    part1 : 'a; [@bits 32]
+    part2 : 'a; [@bits 32] }
+```
+
+A Hardcaml record can't be a variant, so both kinds share all fields and `is_row` indicatse the record's "variant". For a map row, `cells` is the row's "width"-bit word, straight from the solver's RAM. For a shape, it's the AND result, a bit for each square's left corner, so the visualiser can reconstruct the four corners of each one from `r`, `dx`, and `dy`.
+
+An example of the visualisation is shown below:
+
+<p align="center">
+  <img src="docs/img/day03.png" width=900>
+</p>
+
+This example shows a made up 24x24 map, half-solved on the left, and complete on the right. The dark/grey squares represent empty grid squares, dark green is a tree that hasn't been touched by a square yet, yellow is the corner of an up-right square (part 1), and blue is the corner of a rotated one (part 2). The white boxes indicate the latest square found.
+
+This day's visualisation uses the frame buffer, since the map is too big to re-compute the visualisation on the fly for each frame. It uses quartzite's 320x240 framebuffer at 4 bit colour, upscaled to 640x480 for the display.
+
+The visualisation process follows:
+
+1. Clear: Since the frame buffer contents don't clear on a reset, the first step is to manually write black  to every pixel in the frame buffer.
+
+2. Determine cell size: The first event contains the map's width and height. The cell size `k` is the largest number from 1 to 16 such that `width * k <= 320` and `height * k <= 220` (saving the top 20 pixels for text). The map is then centered at `x0 = (320 - width*k) / 2`.
+
+3. Read the map: Once the whole input has been read, the solver sends the map back one row at a time as events. The visualiser walks along it and fills a `k`x`k` block for each cell in that row, colouring it as dark grey or green based on the bit mask of the row indicating whether or not a tree is present in that cell.
+
+4. Squares: Then there's an event for every shape that found any squares, carrying the AND bitmask result. For each set bit, the visualiser displays the four corner's `k`x`k` blocks.
+
+Positions go through `x0 + column * k` and centering through `width*k`. All frame buffer writes are registered due to the long path from counters -> multipliers -> address.
+
+On top of the frame buffer, there's a small layer that gets the screen positions of the latest square's four corners and draws a white outline around each one.
+
 ### Synthesis Report Overview:
+
+| Metric                             | Usage    |
+| ---------------------------------- | -------- |
+| Logic Elements                     | 7,380    |
+| Registers                          | 2,263    |
+| Embedded Multiplier 9-bit elements | 4        |
+| Restricted Fmax (Slow 1200mV 85C)  | 58.4 MHz |
 
 # Repo Layout
 
