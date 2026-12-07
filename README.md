@@ -6,11 +6,12 @@ My goal this year is to be able to watch a visualisation of each puzzle get solv
 
 ## Summary of Results:
 
-| Day | Visualisation                                            | Logic Elements | Fmax (Slow 1200mV 85C) |
-| --- | -------------------------------------------------------- | -------------- | ---------------------- |
-| 1   | ID's on a conveyor belt                                  | 3,336          | 50.2 MHz               |
-| 2   | Robot going round hexagon of waypoints                   | 1,632          | 61.0 MHz               |
-| 3   | The map with every square's corners lit up as it's found | 7,380          | 58.4 MHz               |
+| Day | Visualisation                                                                 | Logic Elements | Fmax (Slow 1200mV 85C) |
+| --- | ----------------------------------------------------------------------------- | -------------- | ---------------------- |
+| 1   | ID's on a conveyor belt                                                       | 3,336          | 50.2 MHz               |
+| 2   | Robot going round hexagon of waypoints                                        | 1,632          | 61.0 MHz               |
+| 3   | The map with every square's corners lit up as it's found                      | 7,380          | 58.4 MHz               |
+| 5   | The microwave buttons, 7-segment display, and a grid showing the search space | 4,229          | 57.3 MHz               |
 
 Note: A minimum of 50MHz is targeted because the DE10-lite's on-board clock is 50MHz.
 
@@ -357,9 +358,9 @@ Every bit that is still set after the AND corresponds to a unique square. Taking
 
 In hardware this requires:
 
-* Four copies of the map, one per corner, so all four rows can be fetched in the same cycle. This uses less than a tenth of the available M9K memory on the DE10-lite.
-* Three barrel shifters to dynamically shift each fetched row
-* A popcount, which was registered because a combinational adder for the ~140 bits of input on the real puzzle is far too deep to meet timing
+- Four copies of the map, one per corner, so all four rows can be fetched in the same cycle. This uses less than a tenth of the available M9K memory on the DE10-lite.
+- Three barrel shifters to dynamically shift each fetched row
+- A popcount, which was registered because a combinational adder for the ~140 bits of input on the real puzzle is far too deep to meet timing
 
 ```ocaml
 let rows =
@@ -376,7 +377,6 @@ let shifted = List.map2_exn rows [ dy; s; dx; zero 8 ] ~f:(fun q by -> reg spec 
 This is a 4-cycle loop per shape; read, shift, AND and count, add and step. It could have been pipelined down to a single cycle per shape, but whenever a shape finds anything, the visualiser takes far longer than 4 cycles to draw it, so it was not a meaningful optimisation.
 
 The solver "loops" over `r`, then `s = dx + dy`, then `dx`. The largest square starting at row `r` has `s <= height - 1 - r`, and its corners also need to fit within the grid, so `s <= width - 1`. Approximately, this is $\text{rows}^3 / 6$ shapes, which is about 2.5M clock cycles for a 150x150 map.
-
 
 ### Visualisation:
 
@@ -409,7 +409,7 @@ This day's visualisation uses the frame buffer, since the map is too big to re-c
 
 The visualisation process follows:
 
-1. Clear: Since the frame buffer contents don't clear on a reset, the first step is to manually write black  to every pixel in the frame buffer.
+1. Clear: Since the frame buffer contents don't clear on a reset, the first step is to manually write black to every pixel in the frame buffer.
 
 2. Determine cell size: The first event contains the map's width and height. The cell size `k` is the largest number from 1 to 16 such that `width * k <= 320` and `height * k <= 220` (saving the top 20 pixels for text). The map is then centered at `x0 = (320 - width*k) / 2`.
 
@@ -429,6 +429,106 @@ On top of the frame buffer, there's a small layer that gets the screen positions
 | Registers                          | 2,263    |
 | Embedded Multiplier 9-bit elements | 4        |
 | Restricted Fmax (Slow 1200mV 85C)  | 58.4 MHz |
+
+## Day 4: Perilous Pier
+
+todo
+
+## Day 5: Rhythmic Factory
+
+Day 5's puzzle is about a microwave with the following types of buttons:
+
+- `[A]` appends `A` to the display
+- `[*A]` and `[/A]` perform multiplication and division
+- `[A->B]` replaces every digit `A` with `B`
+- `[oct]` swaps the value for its octal digits
+- `[bksp]` removes the last digit from the display
+
+Part 1 is to find the sum of every value that can be reached within at most 3 presses. Part 2 is every value that can be reached, capped at 4 digits (so a button that causes the display to exceed 4 digits is ignored).
+
+### Solution Overview:
+
+Since there are a maximum of 10000 values (0-9999), both parts can be solved using an iterative deepening breadth-first search (BFS). Using a bitmap to store whether each value has been visited and a queue of values to still try every button on, both stored in BRAM.
+
+Because the queue is in the order of how many presses were used to reach each value, the number of presses for each value is implicitly tracked already. `level_end` marks where in the queue the next press count starts, and when the head of the queue reaches it:
+
+```ocaml
+(Pop,
+  [ if_ (head.value ==: tail.value) [ (* queue empty: done *) ]
+      [ when_ (head.value ==: level_end.value)
+          [ level_end <-- tail.value;
+            depth <-- depth.value +:. 1;
+            when_ (depth.value ==:. 2) [ part1_done <--. 1 ] ];
+        sm.set_next Load ] ])
+```
+
+So a single search is used to solve both parts. Part 1 is the running sum while the `depth` is under 3. Part 2 continues until the queue is completely empty.
+
+The buttons are the slightly complex part, since half of them work on the number itself, and others work on the BCD (decimal digits) of the number. So each value taken from the queue is unconditionally converted to BCD, and then every button's action either acts on the number directly or on its BCD representation (depending on the button type). Roughly, this is implemented as:
+
+```ocaml
+mux kind
+  [ (* append *)  mux2 (x ==:. 0) a (x *: ten_to_digits_of_a +: a);
+    (* *A *)      x *: a;
+    (* /A *)      (* shift and subtract *);
+    (* A->B *)    of_digits (only the real digits, A swapped for B);
+    (* oct *)     of_digits (x's bits in threes);
+    (* bksp *)    of_digits (x's digits without the last) ]
+```
+
+Divide is the only button that takes more than one cycle. It uses a shift-and-subtract based divider, since the value of `A` is only known once the input has been read.
+
+The depth is a 4-bit value, which is sufficient for my real puzzle input (only reached a depth of 13), but it is possible to construct inputs that require a greater depth (e.g., `[5] [5] [/3] [bksp]`, which takes a depth up to 64 to exhaust the search space).
+
+### Visualisation:
+
+The `Event` struct used to pass events from the `solver` to the `visualiser` has the following fields:
+
+```ocaml
+type 'a t =
+  { is_button : 'a;
+    index : 'a; [@bits 4]                          (* which button *)
+    label : 'a array; [@length 6] [@bits 8]        (* its text, straight from the input *)
+    from : 'a; [@bits 14]                          (* the value it was pressed on *)
+    value : 'a; [@bits 14]                         (* the new value it made *)
+    depth : 'a; [@bits 4]                          (* presses, 15 meaning 15 or more *)
+    found : 'a; [@bits 14]
+    part1 : 'a; [@bits 32];
+    part2 : 'a; [@bits 32] }
+```
+
+There are two kinds of events. While the input is being read, therer's one event per button, containing its label, up to 6 characters (from between the brackets). That way the keypad shows the label for each button. During the search phase, there's one event per new value found, identifying what the value is, and which button+value combination produced it.
+
+An example of the visualisation is shown below:
+
+<p align="center">
+  <img src="docs/img/day05.png" width=900>
+</p>
+
+The left half is the microwave keypad and display. It is a single layer of rectangles in fixed places (the panel, display, four seven-segment digits, and a keypad). The display shows the value that has just been found. The button that produced this value is highlighted in yellow on the keypad. The button labels are text, using a quartzite `Text_mode` layer.
+
+The seven-segment digits are a lookup and some rectangles:
+
+```ocaml
+let seven = [ 0x3f; 0x06; 0x5b; 0x4f; 0x66; 0x6d; 0x7d; 0x07; 0x7f; 0x6f ]   (* bit s = segment s lit *)
+let segments = [ (0, 0, 15, 3); (12, 0, 15, 13); ... ]                      (* a to g, as rectangles *)
+...
+let pattern = mux digit (List.map seven ~f:(of_int ~width:7)) in
+List.mapi segments ~f:(fun s rect -> (inside rect, bit pattern s))
+```
+
+This was a bit tedious/manual, since it's effectively remaking a BCD display from scratch using different rectangles, but the end result looks quite nice, so worth the effort. Unlit segments are drawn, but in a dimmed colour.
+
+The right half of the display shows a 100x100 grid of pixels, representing the state of exploration of the search space. The pixel corresponding to each value found is drawn with a different colour based on the search depth at which it was found (1 being the shallowest, drawn as green, and deeper levels get more and more red).
+
+### Synthesis Report Overview:
+
+| Metric                             | Usage    |
+| ---------------------------------- | -------- |
+| Logic Elements                     | 4,229    |
+| Registers                          | 1,897    |
+| Embedded Multiplier 9-bit elements | 4        |
+| Restricted Fmax (Slow 1200mV 85C)  | 57.3 MHz |
 
 # Repo Layout
 
