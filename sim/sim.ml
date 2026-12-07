@@ -11,7 +11,7 @@ open! Core
 open Hardcaml
 module Device = Quartzite_de10_lite.De10_lite.Device
 
-let quiet = 32
+let quiet = 256
 let fps = 30
 let day = ref 0
 let input_file = ref ""
@@ -161,6 +161,7 @@ let run (module Day : Aof.Day_intf.S) input =
   set "start" Bits.gnd;
   let cycles = ref 0 in
   let idle = ref 0 in
+  let last_state = ref "" in
   let drawn = ref false in
   let finished () = Bits.to_bool (get "finished") in
   let write_enable = Cyclesim.out_port ~clock_edge:Before sim "write_enable" in
@@ -195,6 +196,12 @@ let run (module Day : Aof.Day_intf.S) input =
       drawn := true;
       idle := 0)
     else if not (Bits.to_bool !event_waiting || finished ()) then idle := 0
+    else if
+      has_layers && not (String.equal (Bits.to_string !layer_state) !last_state)
+    then (
+      (* still writing text or moving something, e.g. a long run of text writes *)
+      last_state := Bits.to_string !layer_state;
+      idle := 0)
     else if !idle < quiet then incr idle
     else idle := 0
   in
