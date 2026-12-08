@@ -552,8 +552,350 @@ let solver _ (domain : Quartzite.Domain.t) ~(input : Aof.Input_stream.t)
     error = error.value;
   }
 
-let visualiser _ (_domain : Quartzite.Domain.t) ~event:_ ~frame_tick:_ =
-  Aof.Day_intf.null_visualiser
+(* visualiserr *)
+let timing = Quartzite_drivers.Vga.Timing.vga_640x480_60
+let tangle_x = 8
+let tangle_y = 32
+let grid_x = 124
+let grid_y = 32
+
+let labels =
+  [
+    (0, 24, "    Day 6: Obscured Airfield    ");
+    (1, 2, "Part 1:");
+    (1, 42, "Part 2:");
+    (3, 2, "the manual");
+    (3, 31, "the grid");
+  ]
+
+let captions =
+  [
+    "reading the input and finding the corners ";
+    "search 1: distance from corner A          ";
+    "search 2: each light moving to its place  ";
+    "oriented so lights 1, 2 and 3 fit         ";
+  ]
+
+let mark_colours = [ 0xffffff; 0xff5555; 0xff5555; 0xff5555; 0xffff55 ]
+
+module Overlay = struct
+  type 'a t = {
+    show : 'a;
+    bx : 'a array; [@length marks] [@bits 9]
+    by : 'a array; [@length marks] [@bits 8]
+    text_row : 'a; [@bits 5]
+    text_column : 'a; [@bits 7]
+    text_char : 'a; [@bits 8]
+    text_enable : 'a;
+  }
+  [@@deriving hardcaml]
+end
+
+module Vis_state = struct
+  type t =
+    | Clear
+    | Labels
+    | Caption
+    | Idle
+    | Tangle
+    | Grid
+    | Turn_rd
+    | Turn_draw
+    | Numbers
+  [@@deriving sexp_of, compare ~localize, enumerate]
+end
+
+let visualiser _ (domain : Quartzite.Domain.t)
+    ~(event : Signal.t Event.t Aof.Stream.t) ~frame_tick:_ =
+  let spec = Quartzite.Domain.reg_spec domain in
+  let open Always in
+  let sm = State_machine.create (module Vis_state) spec in
+  let v w = Variable.reg spec ~width:w in
+  let e = event.data in
+  let ev = Event.Of_always.reg spec in
+  let q = Event.Of_always.value ev in
+  let n = v 7 in
+  let px = v 9 in
+  let py = v 8 in
+  let cx = v c_bits in
+  let cy = v c_bits in
+  let last_kind = v 2 in
+  let show = v 1 in
+  let bx = Array.init marks ~f:(fun _ -> v 9) in
+  let by = Array.init marks ~f:(fun _ -> v 8) in
+
+  let colour_of da =
+    let band = srl da 3 in
+    mux2 (band >=:. colours - 1) (of_int ~width:4 colours) (uresize band 4 +:. 1)
+  in
+  let h = q.side -:. 1 in
+
+  let grid_ram =
+    (Ram.create ~collision_mode:Read_before_write
+       ~size:(1 lsl (2 * c_bits))
+       ~write_ports:
+         [|
+           {
+             write_clock = domain.clock;
+             write_address = q.y @: q.x;
+             write_enable = sm.is Grid &: (px.value ==:. 0) &: (py.value ==:. 0);
+             write_data = colour_of q.da;
+           };
+         |]
+       ~read_ports:
+         [|
+           {
+             read_clock = domain.clock;
+             read_address = cy.value @: cx.value;
+             read_enable = vdd;
+           };
+         |]
+       ()).(0)
+  in
+
+  let cell_at x0 pitch (x, y) =
+    ( uresize (uresize x 9 *: of_int ~width:3 pitch) 9 +:. x0,
+      uresize (uresize y 8 *: of_int ~width:3 pitch) 8 )
+  in
+  let grid_cell (x, y) =
+    let x', y' = cell_at grid_x 4 (x, y) in
+    (x', y' +:. grid_y)
+  in
+
+  let tangle_cell =
+    ( sll (uresize (sel_bottom q.id 5) 9) 1
+      +: uresize (sel_bottom q.id 5) 9
+      +:. tangle_x,
+      let r = uresize (srl q.id 5) 8 in
+      sll r 1 +: r +:. tangle_y )
+  in
+
+  let turned = turn q.turn ~h (cx.value, cy.value) in
+  let paint size after =
+    [
+      px <-- px.value +:. 1;
+      when_
+        (px.value ==:. size - 1)
+        [
+          px <--. 0;
+          py <-- py.value +:. 1;
+          when_ (py.value ==:. size - 1) [ py <--. 0; proc after ];
+        ];
+    ]
+  in
+
+  let label_chars =
+    List.concat_map labels ~f:(fun (row, col, s) ->
+        String.to_list s |> List.mapi ~f:(fun i c -> (row, col + i, c)))
+  in
+  let caption_len = String.length (List.hd_exn captions) in
+  let step last next =
+    [
+      n <-- n.value +:. 1;
+      when_ (n.value ==:. last) [ n <--. 0; sm.set_next next ];
+    ]
+  in
+  (* caption if the phase changed *)
+  let finish =
+    [
+      last_kind <-- q.kind;
+      if_
+        (q.kind <>: last_kind.value)
+        [ sm.set_next Caption ]
+        [ sm.set_next Idle ];
+    ]
+  in
+
+  compile
+    [
+      sm.switch
+        [
+          ( Clear,
+            [
+              px <-- px.value +:. 1;
+              when_
+                (px.value ==:. Aof.Screen.width - 1)
+                [
+                  px <--. 0;
+                  py <-- py.value +:. 1;
+                  when_
+                    (py.value ==:. Aof.Screen.height - 1)
+                    [ py <--. 0; sm.set_next Labels ];
+                ];
+            ] );
+          (Labels, step (List.length label_chars - 1) Caption);
+          (Caption, step (caption_len - 1) Idle);
+          ( Idle,
+            [
+              when_ event.valid
+                [
+                  Event.Of_always.assign ev e;
+                  if_ (e.kind ==:. 3)
+                    [ cx <--. 0; cy <--. 0; sm.set_next Turn_rd ]
+                    [ sm.set_next Tangle ];
+                ];
+            ] );
+          (Tangle, paint 2 [ if_ (q.kind ==:. 2) [ sm.set_next Grid ] finish ]);
+          (Grid, paint 3 finish);
+          (Turn_rd, [ sm.set_next Turn_draw ]);
+          ( Turn_draw,
+            paint 3
+              [
+                cx <-- cx.value +:. 1;
+                sm.set_next Turn_rd;
+                when_ (cx.value ==: h)
+                  [
+                    cx <--. 0;
+                    cy <-- cy.value +:. 1;
+                    when_ (cy.value ==: h)
+                      [
+                        show <--. 1;
+                        proc
+                          (List.init marks ~f:(fun k ->
+                               let x, y =
+                                 grid_cell (turn q.turn ~h (q.mx.(k), q.my.(k)))
+                               in
+                               proc [ bx.(k) <-- x; by.(k) <-- y ]));
+                        sm.set_next Numbers;
+                      ];
+                  ];
+              ] );
+          (Numbers, step 8 Caption);
+        ];
+    ];
+
+  let write =
+    let colour =
+      mux2 (sm.is Tangle)
+        (mux q.kind [ of_int ~width:4 12; colour_of q.da; zero 4; zero 4 ])
+        (mux2 (sm.is Grid) (colour_of q.da) grid_ram)
+    in
+    let x0, y0 =
+      ( mux2 (sm.is Tangle) (fst tangle_cell)
+          (mux2 (sm.is Grid)
+             (fst (grid_cell (q.x, q.y)))
+             (fst (grid_cell turned))),
+        mux2 (sm.is Tangle) (snd tangle_cell)
+          (mux2 (sm.is Grid)
+             (snd (grid_cell (q.x, q.y)))
+             (snd (grid_cell turned))) )
+    in
+    let address =
+      mux2 (sm.is Clear)
+        (Aof.Screen.address ~x:px.value ~y:py.value)
+        (Aof.Screen.address
+           ~x:(x0 +: uresize px.value 9)
+           ~y:(y0 +: uresize py.value 8))
+    in
+    {
+      Quartzite_drivers.Vga_framebuffer.Write.address = reg spec address;
+      data = reg spec (mux2 (sm.is Clear) (zero 4) colour);
+      enable =
+        reg spec (sm.is Clear |: sm.is Tangle |: sm.is Grid |: sm.is Turn_draw);
+    }
+  in
+
+  let nd = reg spec n.value in
+  let at_ row col c =
+    concat_msb [ of_int ~width:5 row; of_int ~width:7 col; c ]
+  in
+  let label =
+    mux nd
+      (List.map label_chars ~f:(fun (row, col, c) -> at_ row col (of_char c)))
+  in
+  let caption =
+    mux nd
+      (List.init caption_len ~f:(fun i ->
+           at_ 28 (2 + i)
+             (mux q.kind (List.map captions ~f:(fun s -> of_char s.[i])))))
+  in
+
+  let numbers =
+    let middle =
+      Aof.Decimal.chars (reg spec (Aof.Decimal.of_binary q.middle ~digits:4))
+    in
+    let ax =
+      Aof.Decimal.chars (reg spec (Aof.Decimal.of_binary q.ax ~digits:2))
+    in
+    let ay =
+      Aof.Decimal.chars (reg spec (Aof.Decimal.of_binary q.ay ~digits:2))
+    in
+    mux nd
+      (List.mapi middle ~f:(fun i c -> at_ 1 (10 + i) c)
+      @ List.mapi ax ~f:(fun i c -> at_ 1 (50 + i) c)
+      @ [ at_ 1 52 (of_char ',') ]
+      @ List.mapi ay ~f:(fun i c -> at_ 1 (53 + i) c))
+  in
+
+  let text =
+    reg spec
+      (mux2
+         (reg spec (sm.is Labels))
+         label
+         (mux2 (reg spec (sm.is Caption)) caption numbers))
+  in
+  let text_enable =
+    reg spec (reg spec (sm.is Labels |: sm.is Caption |: sm.is Numbers))
+  in
+  let state =
+    Overlay.Of_signal.pack
+      {
+        Overlay.show = show.value;
+        bx = Array.map bx ~f:(fun r -> r.value);
+        by = Array.map by ~f:(fun r -> r.value);
+        text_row = select text 19 15;
+        text_column = select text 14 8;
+        text_char = select text 7 0;
+        text_enable;
+      }
+  in
+
+  let create scope pixel_clock state =
+    let o = Overlay.Of_signal.unpack state in
+    let text =
+      Vga.Text_mode.layer ~foreground:0xdddddd
+        (module Quartzite_de10_lite.De10_lite.Device)
+        scope pixel_clock ~write_clock:domain.clock
+        ~write:
+          {
+            Quartzite_drivers.Vga_text_mode.Write.row = o.text_row;
+            column = o.text_column;
+            character = o.text_char;
+            enable = o.text_enable;
+          }
+        ~scroll:(zero 5)
+    in
+    let pspec =
+      Quartzite.Domain.reg_spec
+        (Quartzite_drivers.Vga.Pixel_clock.domain pixel_clock)
+    in
+    let boxes =
+      Quartzite_drivers.Vga.Layer.build timing ~latency:1 ~f:(fun ~x ~y ->
+          let frame s = reg pspec ~enable:(x ==:. 0 &: (y ==:. 0)) s in
+          let x = uresize x 12 and y = uresize y 12 in
+          (* 2 pixel frame just outside 3 x 3 cell *)
+          let inside lo v pad =
+            let lo = sll (uresize (frame lo) 12) 1 in
+            v +:. pad >=: lo &: (v <: lo +:. 6 +:. pad)
+          in
+          let hit k =
+            let ix = inside o.bx.(k) x and iy = inside o.by.(k) y in
+            ix 4 &: iy 4 &: ~:(ix 2 &: iy 2)
+          in
+          let colour =
+            List.foldi mark_colours ~init:(of_int ~width:24 0)
+              ~f:(fun k acc c -> mux2 (hit k) (of_int ~width:24 c) acc)
+          in
+          let any = List.init marks ~f:hit |> reduce ~f:( |: ) in
+          {
+            Quartzite_drivers.Vga.Layer.colour =
+              Vga.of_rgb24_signal (reg pspec colour);
+            opaque = reg pspec (frame o.show &: any);
+          })
+    in
+    [ boxes; text ]
+  in
+  { Aof.Day_intf.event_ready = sm.is Idle; write; layers = { state; create } }
 
 let reference input =
   let adj = Hashtbl.create (module Int) in
