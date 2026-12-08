@@ -530,6 +530,146 @@ The right half of the display shows a 100x100 grid of pixels, representing the s
 | Embedded Multiplier 9-bit elements | 4        |
 | Restricted Fmax (Slow 1200mV 85C)  | 57.3 MHz |
 
+## Day 6: Obscured Airfield
+
+Day 6's inputs are of airfield lights in a square grid. Each light is wired to the lights next to it (horizontally and vertically adjacent only).
+
+For example the input:
+
+```
+7-8
+6-9,8
+1-4,6
+5-7,6,2
+9-2,4
+3-1
+8-3
+```
+
+Corresponds to this untangled grid:
+
+```
+4--9--2
+|  |  |
+1--6--5
+|  |  |
+3--8--7
+```
+
+The goal of part 1 is to determine the ID of the light in the middle (6 in the example above). Part 2 give the information that the lights 1, 2, and 3 are at the coordinates (47, 30), (29, 59), and (56, 35) respectively, and then asks for the position of light with ID 2026.
+
+### Solution Overview
+
+First we need to construct the grid. TO do so, we find two opposite corners. Each corner will have only two neighbours, as opposed to the 3 or 4 that other edge and internal nodes have. On this grid, the distance between the nodes is just the Manhattan distance, so two opposite corners will be maximally distant from one another (e.g., distance from top left corner to bottom right is height + width, or 2 \* length, since this is a square grid).
+
+To do this efficiently, I used the following procedure:
+
+1. Find the corners (they have 2 neighbours)
+
+2. Start a BFS from any one corner. A BFS gives every light a distance dA. Taking A as position (0,0), that's (x + y)
+
+3. Find corner B (the one farthest from the starting corner). This gives us the dimensions of the grid.
+
+4. Perform another search, starting from B. This distance is dB = (length - x) + y.
+
+5. Solve for x and y. This is the two simultaneous equations:
+
+```
+x = (dA - dB + length) / 2        y = (dA + dB - length) / 2
+```
+
+The middle light (part 1 answer) is at (length / 2, length / 2).
+
+6. For part 2, a square can have 8 possible orientations (4 90-degree rotations, and their mirrored versions). Try all 8 combinations and calcualte how far each one is from where it should be(based on the question information). The orientation where the offset for all three is the same is the right orientation. Then just find the 2026 node's position and add that offset.
+
+In pseudocode, this is something like:
+
+```
+for each line "a-b,c,d":                      # read input
+    for each of b, c, d:  wires[a] += [it];  wires[it] += [a]
+corners = [l for l in lights if len(wires[l]) == 2]
+
+dA = bfs(corners[0])                          # search 1
+h = max(dA) / 2
+B = first corner with dA[B] == h
+
+dB = bfs(B)                                   # search 2
+for each light l, as search 2 reaches it:
+    x, y = (dA[l] - dB[l] + h) / 2, (dA[l] + dB[l] - h) / 2
+    if (x, y) == (h/2, h/2):  part1 = l
+    if l in (1, 2, 3, 2026):  pos[l] = (x, y)
+
+for t in the 8 orientations:                  # part 2
+    off = target[1] - t(pos[1])
+    if target[2] - t(pos[2]) == off and target[3] - t(pos[3]) == off:
+        part2 = t(pos[2026]) + off
+
+def bfs(start):
+    dist = {start: 0};  queue = [start]
+    for v in queue:
+        for w in wires[v]:
+            if w not in dist:
+                dist[w] = dist[v] + 1;  queue += [w]
+    return dist
+```
+
+In the hardware implementation, (almost) everything is stored in BRAM, indexed by light ID (IDs were all less than 2048 in my puzzle input):
+
+- Wires: a table of 4 neighbour slots per light (8k x 11 bits), and a count of how many light slots are used (2K x 3 bits). Each wire in the manual goes into lights' lists
+- Distances: One table for each BFS search (2K x 7 bits each)
+- The queue: for the searches, holds each light with its distance (2K x 18 bits)
+
+The state machine runs in five main states:
+
+1. Clear: for the for loops/memories to start from empty. In the source code this is the `Clear` state.
+
+2. Read the manual. This is pseudocode's first loop. In the source code, this is the states `Parse`, `Rd_a`, `Wr_a`, `Rd_b`, and `Wr_b` .
+
+3. Scan every ID. This is corners = [...], and it also tells the visualisation which IDs exist. In the source code, this is the states `Scan_rd`, `Scan_chk` (and `Seen` for the visualiser).
+
+4. Search (twice): This is bfs with a 'pass' flag saying whether it's search 1 (`dist_a`) or search 2 (`dist_b`). In the source code this corresponds to the states `Found`, `Send`, `Pop`, `Load`, `Deg`, `Adj`, `Adj_q`, `Look`, `Check`, `Found`, and `Next`.
+
+5. Between the searches (and after): `Pass_end`, `Find_rd`, `Find_chk`, `Solve`, `Send_done`.
+
+### Visualisation:
+
+The event struct for this puzzle contains the following fields:
+
+```ocaml
+type 'a t =
+  { kind : 'a; [@bits 2]          (* 0 a light exists, 1 search 1 reached it, 2 search 2 did, 3 done *)
+    id : 'a; [@bits 11]
+    da : 'a; [@bits 7]            (* its distance from A, for the colour *)
+    x : 'a; [@bits 6];
+    y : 'a; [@bits 6]             (* its place in search 2 *)
+    side : 'a; [@bits 6]
+    turn : 'a; [@bits 3]          (* the part 2 orientation at the end *)
+    mx : 'a array; [@length 5] [@bits 6]        (* where the middle, 1, 2, 3 and 2026 are *)
+    my : 'a array; [@length 5] [@bits 6]
+    middle : 'a; [@bits 11]
+    ax : 'a; [@bits 8];
+    ay : 'a; [@bits 8] }          (* part 2's answer *)
+```
+
+One event per light in each of three different phases (it exists, search 1 reached the light, search 2 reached the light), and at the end, containing the orientation, so the visualiser can turn its picture to match part 2 and the grid positions of hte 5 lights of interest (the middle, 1, 2, 3, and 2026).
+
+An example of the visualisation is shown below:
+
+<p align="center">
+  <img src="docs/img/day06.png" width=900>
+</p>
+
+On the left side, every light ID is placed in order (the order the manual is read in). As the scan finds them, they appear grey. As search 1 reaches them, they are given colours based on their distance from corner A (looks like noise because the IDs don't hold any meaning). In search 2, as each light's position becomes known (based on knowledge of corner A and B), it is removed from the left side, and placed on a grid (on the right). The grid fills in a wave from corner B (since BFS visits vertices by order of distance from the source). After both searches, the grid is re-drawn in the orientation deduced in part 2. The middle box (part 1 target) is boxed in white, lights 1,2,3 are boxed in red, and light 2026 is boxed in yellow. For the visualisation, everything other than the boxes (layer) and text are stored in the frame buffer.
+
+### Synthesis Report Overview:
+
+| Metric                             | Usage    |
+| ---------------------------------- | -------- |
+| Logic Elements                     | 3,368    |
+| Registers                          | 1,085    |
+| Embedded Multiplier 9-bit elements | 0        |
+| Restricted Fmax (Slow 1200mV 85C)  | 69.2 MHz |
+
 # Repo Layout
 
 todo
@@ -538,7 +678,7 @@ todo
 
 Build:
 
-dune exec bin/de10_lite.exe -- -day 1 -input inputs/examples/day01.txt -emit-project quartus/day01 -compile
+dune exec bin/de10_lite.exe -- -day 1 -input inputs/examples/day01.txt -emit-project quartus/day01 -compile -program
 
 quartzite program -sof quartus/day01/output_files/day01.sof
 
