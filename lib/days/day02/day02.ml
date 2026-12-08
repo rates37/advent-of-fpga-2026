@@ -140,7 +140,11 @@ let solver _ (domain : Quartzite.Domain.t) ~(input : Aof.Input_stream.t)
         ];
     ];
   let answer valid value =
-    { Aof.Day_intf.valid = reg spec valid; value = reg spec (uresize value 64) }
+    {
+      Aof.Day_intf.valid = reg spec valid;
+      value = reg spec (uresize value 64);
+      point = None;
+    }
   in
   {
     Aof.Day_intf.input_ready = sm.is Parse;

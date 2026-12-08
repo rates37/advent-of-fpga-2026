@@ -91,7 +91,8 @@ let create ?debounce_window (module Day : Aof.Day_intf.S) ~input scope
          (e.layers.create scope pixel_clock e.layers.state @ [ picture ]))
   in
 
-  let value = mux2 (sw (num_switches - 1)) e.part2.value e.part1.value in
+  let part2_shown = sw (num_switches - 1) in
+  let value = mux2 part2_shown e.part2.value e.part1.value in
   let bcd_busy = wire 1 in
   let digits, busy = Aof.Bcd.create domain ~start:~:bcd_busy ~value in
   bcd_busy <== busy;
@@ -118,6 +119,16 @@ let create ?debounce_window (module Day : Aof.Day_intf.S) ~input scope
       Displays.of_alist
         (module Signal)
         ~count:num_seven_segment
-        [ (0, List.map shown ~f:Seven_segment.of_hex_nibble) ];
+        [
+          ( 0,
+            List.mapi shown ~f:(fun d digit ->
+                let point (a : Aof.Day_intf.answer) =
+                  if Option.equal Int.equal a.point (Some d) then vdd else gnd
+                in
+                Seven_segment.with_decimal_point
+                  (Seven_segment.of_hex_nibble digit)
+                  (page ==:. 0
+                  &: mux2 part2_shown (point e.part2) (point e.part1))) );
+        ];
   }
   |> O.update_peripherals ~f:(fun p -> { p with vga })

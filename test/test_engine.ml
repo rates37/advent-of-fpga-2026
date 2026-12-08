@@ -28,8 +28,10 @@ module Toy = struct
         {
           valid = finished;
           value = count (fun s -> s +: uresize input.byte 64);
+          point = None;
         };
-      part2 = { valid = finished; value = count (fun s -> s +:. 1) };
+      part2 =
+        { valid = finished; value = count (fun s -> s +:. 1); point = None };
       error = gnd;
     }
 

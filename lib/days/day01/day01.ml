@@ -186,6 +186,7 @@ let solver _ (domain : Quartzite.Domain.t) ~(input : Aof.Input_stream.t)
     {
       Aof.Day_intf.valid = reg spec finished.value;
       value = reg spec (uresize p 64);
+      point = None;
     }
   in
   let field l f = Array.of_list (List.map (values l) ~f) in

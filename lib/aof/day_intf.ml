@@ -1,7 +1,7 @@
 open! Base
 open Hardcaml
 
-type answer = { valid : Signal.t; value : Signal.t }
+type answer = { valid : Signal.t; value : Signal.t; point : int option }
 
 type 'event solver = {
   input_ready : Signal.t;

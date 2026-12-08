@@ -192,6 +192,7 @@ let solver _ (domain : Quartzite.Domain.t) ~(input : Aof.Input_stream.t)
     {
       Aof.Day_intf.valid = reg spec finished.value;
       value = reg spec (uresize value 64);
+      point = None;
     }
   in
   {
