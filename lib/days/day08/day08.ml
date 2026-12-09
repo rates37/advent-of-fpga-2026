@@ -466,3 +466,27 @@ let visualiser _ (domain : Quartzite.Domain.t)
     layers = { state; create };
   }
 
+let pack word = String.foldi (String.prefix word 12) ~init:0 ~f:(fun j acc c -> acc lor ((Char.to_int c - Char.to_int 'a' + 1) lsl (55 - (5*j))))
+
+let reference input =
+  let lines = String.split_lines input |> List.map ~f:String.strip |> List.filter ~f:(Fn.non String.is_empty) in
+  let after_colon s = String.strip (snd (String.lsplit2_exn s ~on:':')) in
+  let seed = after_colon (List.nth_exn lines 0) in
+  let start = Int.of_string (after_colon (List.nth_exn lines 1)) in
+  let len = Int.of_string (after_colon (List.nth_exn lines 2)) in
+  let l = String.length seed in
+  let rec get i =
+    if i < l then seed.[i]
+    else (
+      let m = Int.of_float (Float.sqrt (Float.of_int ((8 * (i - l)) + 1))) in
+      (* fix the float square root up to the exact integer one *)
+      let m = ref m in
+      while !m * !m > (8 * (i - l)) + 1 do Int.decr m done;
+      while (!m + 1) * (!m + 1) <= (8 * (i - l)) + 1 do Int.incr m done;
+      let m = !m in
+      let n = ((if m % 2 = 1 then m else m - 1) + 1) / 2 in
+      let prev = l + (n * (n - 1) / 2) in
+      get ((2 * n) - 2 - (i - prev)))
+  in
+  let word offset = String.init len ~f:(fun j -> get (start - 1 + offset + j)) in
+  (Int64.of_int (pack (word 0)), Int64.of_int (pack (word part_2_offset)))
