@@ -13,8 +13,9 @@ My goal this year is to be able to watch a visualisation of each puzzle get solv
 | 3   | The map with every square's corners lit up as it's found                      | 7,380          | 58.4 MHz               |
 | 5   | The microwave buttons, 7-segment display, and a grid showing the search space | 4,229          | 57.3 MHz               |
 | 6   | Each light moving from input order to its grid position                       | 3,368          | 69.2 MHz               |
+| 8   | The hops taken to reach each letter in the password                           | 2,927          | 52.5 MHz               |
 
-Note: A minimum of 50MHz is targeted because the DE10-lite's on-board clock is 50MHz.
+Note: An Fmax of 50MHz is targeted because the DE10-lite's on-board clock is 50MHz.
 
 # How It Works
 
@@ -670,6 +671,96 @@ On the left side, every light ID is placed in order (the order the manual is rea
 | Registers                          | 1,085    |
 | Embedded Multiplier 9-bit elements | 0        |
 | Restricted Fmax (Slow 1200mV 85C)  | 69.2 MHz |
+
+## Day 8: Word Pass
+
+Day 8's puzzle input was three lines. The example has:
+
+```
+Seed: abcde
+Password start: 60
+Password length: 8
+```
+
+The seed grows into a longer string in steps. Step N takes the N letters starting at the N'th letter, reverses them, and adds them to the end. So step 1 copies the first letter, step 2 the second and third letters backwards, step 3 the third to fifth backwards, and so on:
+
+```
+abcde     step 1 copies a     -> abcdea
+abcdea    step 2 copies bc    -> abcdeacb
+abcdeacb  step 3 copies cde   -> abcdeacbedc
+```
+
+Part 1 is solving the `length` (8 in this case) letters starting at `start` (60 in this case). Part 2 is the same, but starting 100,000,000,000,000 (one hundred trillion) letters further on.
+
+### Solution Overview:
+
+Instead of reconstructing the entire 100 trillion character string (which would require about 100 terabytes), since every letter is a copy of a previous letter, any position can be followed backward to the position in the original seed that it is from:
+
+1. Step `n` adds `n` letters, so after the seed (`l` letters long), the first `n` steps have added $1 + 2 + 3 + \dots + n = n\times (n+1) / 2$ letters. Step `n`'s letters start at position `l + n * (n+1)/2`.
+2. For a position `i` past the seed, find the step `n` that created it: the largest `n` with `n * (n-1) / 2 <= i - l`. Solving that quadratic gives `n` from an integer square root: `m = isqrt(8*(i-l) + 1)`. Then `n` is `m` rounded down to an odd number, plus 1, halved.
+3. The `j`th letter added in step `n` (counting from 0) is a copy of letter `2*n - 2 - j` (step n copies letters `n-1` to `2*n-2` backwards). So `i` is a copy of `2*n - 2 - (i - l + (n*(n-1)/2)).
+4. Repeat this backtracking process until the current position is inside the seed (i.e., it's less than `l`).
+
+Each hop takes a position to approximately the square root of itself, so even 100 trillion is within the seed in about 6-7 iterations. For the first letter of the example in part 2:
+
+```
+100000000000059 > 26534396 > 12147 > 258 > 44 > 13 > 4 = 'e'
+```
+
+In pseudocode, this is approximately:
+
+```
+for each letter k of the password:
+    i = start - 1 + k
+    while i >= l:
+        m = isqrt(8 * (i - l) + 1)
+        n = ((m if m is odd else m - 1) + 1) / 2
+        i = 2n - 2 - (i - (l + n(n-1)/2))
+    letter k = seed[i]
+```
+
+The hardware implementation pretty much implements this directly, using the following (main) states:
+
+- `Parse`: Reads the seed's letters and the two numbers from the input
+- `Begin`: `i = start - 1 + k` (and plus 100 trillion in part 2)
+- `Show`: sends `i` to the visualiser, `while i >= l`, or take the letter (if `i` is within the seed) and move to the next `k`
+- `Sqrt`: implements `m = isqrt(8*(i-l) + 1)`, using a shift and subtract: two bits of the current value in, one bit of the root out, each cycle
+- `Hop`: `n` and `l + n*(n-1)/2`
+- `Hop2`: new `i` value
+
+Since the output for today isn't a number, it isn't displayed on the board's 7-segment displays. Instead, the design packs the first 12 letters (5 bits each) into a integer and puts that on the displays. The actual passwords are only displayed over VGA.
+
+### Visualisation:
+
+The event struct for today has the following fields:
+
+```ocaml
+type 'a t =
+  { part2 : 'a;
+    k : 'a; [@bits 4]                          (* which letter of the password *)
+    i : 'a; [@bits 50]                         (* the position being looked at *)
+    found : 'a;                                (* it's in the seed *)
+    letter : 'a; [@bits 5];
+    seed : 'a array; [@length 16] [@bits 5];   (* for the top line *)
+    seed_len : 'a; [@bits 5] }
+```
+
+An example of the visualisation is shown below:
+
+<p align="center">
+  <img src="docs/img/day08.png" width=900>
+</p>
+
+The visualisation for today is purely text. I couldn't think of any nice way to visualise it. At the top of the display it shows the seed and the two passwords (as they are filled in). Under them is one line per letter, showing the hops taken to get from the starting position to the index that lies within the seed.
+
+### Synthesis Report Overview:
+
+| Metric                             | Usage    |
+| ---------------------------------- | -------- |
+| Logic Elements                     | 2,927    |
+| Registers                          | 1,444    |
+| Embedded Multiplier 9-bit elements | 7        |
+| Restricted Fmax (Slow 1200mV 85C)  | 52.5 MHz |
 
 # Repo Layout
 
