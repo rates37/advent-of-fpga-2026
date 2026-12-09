@@ -12,6 +12,7 @@ My goal this year is to be able to watch a visualisation of each puzzle get solv
 | 2   | Robot going round hexagon of waypoints                                        | 1,632          | 61.0 MHz               |
 | 3   | The map with every square's corners lit up as it's found                      | 7,380          | 58.4 MHz               |
 | 5   | The microwave buttons, 7-segment display, and a grid showing the search space | 4,229          | 57.3 MHz               |
+| 6   | Each light moving from input order to its grid position                       | 3,368          | 69.2 MHz               |
 
 Note: A minimum of 50MHz is targeted because the DE10-lite's on-board clock is 50MHz.
 
