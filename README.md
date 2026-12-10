@@ -14,6 +14,7 @@ My goal this year is to be able to watch a visualisation of each puzzle get solv
 | 5   | The microwave buttons, 7-segment display, and a grid showing the search space | 4,229          | 57.3 MHz               |
 | 6   | Each light moving from input order to its grid position                       | 3,368          | 69.2 MHz               |
 | 8   | The hops taken to reach each letter in the password                           | 2,927          | 52.5 MHz               |
+| 9   | The board with tiles being deduced                                            | 6,605          | 66.4 MHz               |
 
 Note: An Fmax of 50MHz is targeted because the DE10-lite's on-board clock is 50MHz.
 
@@ -761,6 +762,113 @@ The visualisation for today is purely text. I couldn't think of any nice way to 
 | Registers                          | 1,444    |
 | Embedded Multiplier 9-bit elements | 7        |
 | Restricted Fmax (Slow 1200mV 85C)  | 52.5 MHz |
+
+## Day 9: Peaceful Parlor
+
+Day 9's puzzle input is a grid of circuit board tiles. `#` is an obstruction, and every other tile is a trace that connects in exactly two of the four cardinal directions. `|` (up and down), `-` (left and right), and `F`, `7`, `L`, and `J` connect corners. Most traces are "damaged" (shown as `.`) and their shapes are unknown. For example:
+
+```
+...#..
+......
+F...F.
+L..7..
+......
+...#..
+```
+
+The goal of part 1 is to work out every damaged tile that can be deduced, and add up how long the known traces take to print. Each shape has a base cost `|`(2), `-`(3), `F`(5), `7`(7), `L`(11), and `J`(13), multiplied by 1 + `row` + 1000 x `column`. Some deductions are necessary, e.g., the top left can't connect up or to the left so it must be `F`. Other deductions follow on from previous ones or looking at adjacent cells.
+
+In part 2, the additional information is provided that the entire board is a closed loop, which settles the ambiguity for every damaged tile (the input is assumed to have exactly one valid solution). For the example above, this comes out to:
+
+```
+F-7#F7
+L7|FJ|
+FJLJFJ
+L7F7L7
+FJ|L7|
+L-J#LJ
+```
+
+### Solution Overview:
+
+Part 2 naturally follows from part 1, so part 1 should be done first. For every trace tile, keep the set of shapes it could still be. That's 6 one-hot coded bits, one per possible shape. A tile given in the input starts with one bit set, corresponding to its known/confirmed shape. Damaged tiles start with all bits set, representing it could be any of the possible shapes. Then a shape can only stay in the set if, for each of the four directions, the neighbour is still damaged, or has a confirmed shape that can connect to it.
+
+Applying that process to every tile over and over until a pass over the entire board has been made without a single change. At this point the answer to part 1 can be obtained. On my real puzzle input is settles about 17000 of the ~19000 damaged tiles.
+
+Each step is a small piece of logic: for each direction, "can the neighbour connect back" and "can it not", each implemented as an AND and an OR over 6 bits, then an AND of four masks:
+
+```ocaml
+let narrow x ~u ~d ~l ~r =
+  let side n ~mine ~theirs =
+    let can_on = has theirs n in
+    let can_off = n ==:. 0 |: (n &: k6 (all land lnot theirs) <>:. 0) in
+    mux2 can_on (k6 mine) (zero 6) |: mux2 can_off (k6 (all land lnot mine)) (zero 6)
+  in
+  x &: side u ~mine:up ~theirs:down &: side d ~mine:down ~theirs:up
+    &: side l ~mine:left ~theirs:right &: side r ~mine:right ~theirs:left
+```
+
+`up`, `down`, `left` and `right` are 6-bit masks of which shapes connect that way (for example `up` is `|`, `L`, and `J`).
+
+For part 2, the additional requirement adds another rule: two tiles already joined by a chain of confirmed cnnections can't also connect to eachother directly, because that would close a small loop (unless it would close the loop through the entire board). In a chain, every tile in the middle has both its connections already decided, so only the chain's two ends have anything left to decide. So this rule only every applies to a chain whose two ends are next to one another.
+
+After each settle, a pass ove the board walks every chain from each loose end to the other end. If the ends are neighbours and the chain isn't the whole board, the connection between them is ruled out (by removing the shapes from both ends). And a narrowing pass runs again.
+
+In software, this is approximately:
+
+```
+possible = {tile: one shape if given, all six if damaged}
+narrow until nothing changes                  # part 1 = score(possible)
+repeat:
+    for each tile with exactly one certain connection (a loose end):
+        walk the certain connections to the chain's other end
+        if the ends are next to each other and the chain isn't every trace:
+            rule out the connection between them
+    narrow until nothing changes
+until the pass rules nothing out             # part 2 = score(possible)
+```
+
+In hardware, each set is a 6-bit one-hot mask in BRAM. A sweep streams the whole board/grid input into the BRAM in order, one tile per cycle, into essentially a massive shift register that can hold two rows + 1 entries (for my solution I use a max row length of 159, so the BRAM grid is 160x160, and the shift register is 321 bits). Whatever tile is in the middle (entry 160) has its neighbour below it at entry 0, right at entry 159, left at entry 161, and above at 230. These places are fixed, and the narrowing logic takes them directly as inputs. Its result it written back to the BRAM, and put into the shift register's middle tile place, so tiles layer in the same sweet can use this newly found deduction to make their own informed deductions, which reduces the number of sweeps that are required.
+
+As the sweep progresses, each tile's print time is added up. In the first sweep, the sum is the answer to part 1. In the final sweep, the sum is the answer to part 2. All other sweeps, the sum is just discarded, since it can just be re-calculated on the next sweep.
+
+### Visualisation:
+
+The event struct used for this day has the following fields:
+
+```ocaml
+type 'a t =
+  { kind : 'a; [@bits 2]          (* 0 a row as read, 1 a tile became known, 2 part 1 is in, 3 done *)
+    r : 'a; [@bits 8];
+    c : 'a; [@bits 8]
+    shape : 'a; [@bits 3]
+    by_loop : 'a;
+    tiles : 'a array; [@length 160] [@bits 3]    (* the row, for kind 0 *)
+    width : 'a; [@bits 8];
+    part1 : 'a; [@bits 40];
+    part2 : 'a; [@bits 40] }
+```
+
+There's one event per row of the input (so the screen starts with the board as given), then one per damaged tile as it gets deduced to 1 possible tile shape.
+
+An example of the visualisation is shown below:
+
+<p align="center">
+  <img src="docs/img/day09.png" width=900>
+</p>
+
+The entire board is shown on screen. Grey tiles represent the tiles known from the input, green is what the narrowing passes work out, orange is what the loop rule settles, and dark red is an obstruction. A dim dot (which may be hard to see in the image) is a tile that has not yet been determined.
+
+Using 3 pixels per tile, 140 tiles is 420 pixels, which doesn't fit in the 320x240 frame bufer. So the board is instead a layer with its own tile RAM: 25,600 x 5 bits, written on the 50MHz clock domain (not the VGA domain) when an event arrives and is read on the pixel clock. For each screen pixel, the layer works out the tile and the place in it with `x/3`, implemented as `x * 683 >> 11`, which is exact for every integer `x` in 0..639. Text is implemented using Quartzite's `Text_mode` as usual.
+
+### Synthesis Report Overview:
+
+| Metric                             | Usage    |
+| ---------------------------------- | -------- |
+| Logic Elements                     | 6,605    |
+| Registers                          | 4,197    |
+| Embedded Multiplier 9-bit elements | 0        |
+| Restricted Fmax (Slow 1200mV 85C)  | 66.4 MHz |
 
 # Repo Layout
 
