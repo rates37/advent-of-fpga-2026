@@ -14,9 +14,8 @@ let () =
     ~project:(lazy (Printf.sprintf "day%02d" !day))
     (fun scope i ->
       if String.equal !input "" then failwith "Need to provide an input file";
+      let input = In_channel.with_open_bin !input In_channel.input_all in
       match Days.find !day with
       | None -> failwith (Printf.sprintf "Day %d not found" !day)
-      | Some d ->
-          Board_top.create d
-            ~input:(In_channel.with_open_bin !input In_channel.input_all)
-            scope i)
+      | Some (Plain d) -> Board_top.create d ~input scope i
+      | Some (With_sdram d) -> Board_top.create_sdram d ~input scope i)

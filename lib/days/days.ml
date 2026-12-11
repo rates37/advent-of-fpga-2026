@@ -6,6 +6,7 @@ module Day05 = Day05
 module Day06 = Day06
 module Day08 = Day08
 module Day09 = Day09
+module Day10 = Day10
 
 let all : (module Aof.Day_intf.S) list =
   [
@@ -18,4 +19,17 @@ let all : (module Aof.Day_intf.S) list =
     (module Day09);
   ]
 
-let find n = List.find all ~f:(fun (module D : Aof.Day_intf.S) -> D.number = n)
+(* days that use SDRAM (needs a different engine) *)
+let with_sdram : (module Aof.Day_intf.S_sdram) list = [ (module Day10) ]
+
+type day =
+  | Plain of (module Aof.Day_intf.S)
+  | With_sdram of (module Aof.Day_intf.S_sdram)
+
+let find n =
+  match List.find all ~f:(fun (module D : Aof.Day_intf.S) -> D.number = n) with
+  | Some d -> Some (Plain d)
+  | None ->
+      List.find with_sdram ~f:(fun (module D : Aof.Day_intf.S_sdram) ->
+          D.number = n)
+      |> Option.map ~f:(fun d -> With_sdram d)

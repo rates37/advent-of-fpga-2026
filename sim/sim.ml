@@ -52,20 +52,19 @@ let ffmpeg file =
   in
   Core_unix.open_process_out cmd
 
-let run (module Day : Aof.Day_intf.S) input =
-  let module Engine = Aof.Engine.Make (Device) (Day) in
+let run (module Day : Aof.Day_intf.Common) ~engine input =
   let i name w = Signal.input name w in
   let domain =
     Quartzite.Domain.create ~clock:(i "clock" 1) ~clear:(i "clear" 1)
       ~spec:Quartzite_de10_lite.De10_lite.primary_clock
   in
-  let e =
-    Engine.create ~headless:!headless
+  let (e : Aof.Engine.t) =
+    engine ~headless:!headless
       (Scope.create ~flatten_design:true ())
-      domain ~input ~start:(i "start" 1)
+      domain ~start:(i "start" 1)
       ~pace:
         {
-          frame_tick = i "tick" 1;
+          Aof.Engine.frame_tick = i "tick" 1;
           speed = i "speed" 4;
           step_mode = Signal.gnd;
           step = Signal.gnd;
@@ -108,17 +107,27 @@ let run (module Day : Aof.Day_intf.S) input =
 
   let circuit =
     Circuit.create_exn ~name:"engine"
-      [
-        o "layer_state" e.layers.state;
-        o "write_address" e.write.address;
-        o "write_data" e.write.data;
-        o "write_enable" e.write.enable;
-        o "part1" e.part1.value;
-        o "part2" e.part2.value;
-        o "finished" e.finished;
-        o "event_waiting" e.event_waiting;
-        o "error" e.error;
-      ]
+      ([
+         o "layer_state" e.layers.state;
+         o "write_address" e.write.address;
+         o "write_data" e.write.data;
+         o "write_enable" e.write.enable;
+         o "part1" e.part1.value;
+         o "part2" e.part2.value;
+         o "finished" e.finished;
+         o "event_waiting" e.event_waiting;
+         o "error" e.error;
+       ]
+      @
+      match e.mem with
+      | None -> []
+      | Some m ->
+          [
+            o "mem_start" m.start;
+            o "mem_write" m.write;
+            o "mem_address" m.address;
+            o "mem_data" m.data;
+          ])
   in
   let sim = Cyclesim.create circuit in
   let vcd_out =
@@ -180,6 +189,26 @@ let run (module Day : Aof.Day_intf.S) input =
       Cyclesim.in_port ls "clear" := Bits.vdd;
       Cyclesim.cycle ls;
       Cyclesim.in_port ls "clear" := Bits.gnd);
+  (* the SDRAM, for a day that has it: a request's answer comes the next cycle *)
+  let memory =
+    match e.mem with
+    | None -> fun () -> ()
+    | Some _ ->
+        let words = Hashtbl.create (module Int) in
+        let pending = ref false in
+        fun () ->
+          set "mem_done" (Bits.of_bool !pending);
+          pending := false;
+          if Bits.to_bool (get "mem_start") then (
+            let a = Bits.to_int (get "mem_address") in
+            if Bits.to_bool (get "mem_write") then
+              Hashtbl.set words ~key:a ~data:(Bits.to_int (get "mem_data"))
+            else
+              set "mem_rdata"
+                (Bits.of_int ~width:16
+                   (Hashtbl.find words a |> Option.value ~default:0));
+            pending := true)
+  in
   let step () =
     if !cycles >= !max_cycles then (
       eprintf "gave up after %d cycles without finishing\n" !cycles;
@@ -189,6 +218,7 @@ let run (module Day : Aof.Day_intf.S) input =
 
     Cyclesim.cycle sim;
     incr cycles;
+    memory ();
     if Bits.to_bool !write_enable then (
       let a = Bits.to_int (get "write_address") in
       if a < Bytes.length fb then
@@ -284,6 +314,26 @@ let () =
   in
   if String.is_empty !input_file then die "-input is required";
   if !speed < 0 || !speed > 15 then die "-speed is 0 to 15, like the switches";
+  let input = In_channel.read_all !input_file in
   match Days.find !day with
   | None -> die (sprintf "no day %d" !day)
-  | Some day -> run day (In_channel.read_all !input_file)
+  | Some (Plain (module D)) ->
+      let module E = Aof.Engine.Make (Device) (D) in
+      run
+        (module D)
+        input
+        ~engine:(fun ~headless scope domain ~start ~pace ->
+          E.create ~headless scope domain ~input ~start ~pace)
+  | Some (With_sdram (module D)) ->
+      let module E = Aof.Engine.Make_sdram (Device) (D) in
+      run
+        (module D)
+        input
+        ~engine:(fun ~headless scope domain ~start ~pace ->
+          let mem =
+            {
+              Aof.Day_intf.done_ = Signal.input "mem_done" 1;
+              rdata = Signal.input "mem_rdata" 16;
+            }
+          in
+          E.create ~headless scope domain ~input ~start ~pace ~mem)
