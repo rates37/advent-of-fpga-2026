@@ -1185,5 +1185,80 @@ let visualiser _ (domain : Quartzite.Domain.t)
   in
   { Aof.Day_intf.event_ready = sm.is Idle; write; layers = { state; create } }
 
-let reference _input = (Int64.of_int 0, Int64.of_int 0)
-
+let reference input =
+  let regions =
+    String.split_lines input |> List.map ~f:String.strip
+    |> List.group ~break:(fun a b -> String.is_empty a || String.is_empty b)
+    |> List.filter ~f:(fun g -> not (List.for_all g ~f:String.is_empty))
+    |> List.map ~f:(fun g ->
+        Array.of_list (List.filter g ~f:(Fn.non String.is_empty)))
+  in
+  let solve rows =
+    let h = Array.length rows and w = String.length rows.(0) in
+    let at (r, c) = rows.(r).[c] in
+    let step (r, c) d =
+      let r', c' =
+        match d with
+        | 0 -> (r - 1, c)
+        | 1 -> (r + 1, c)
+        | 2 -> (r, c - 1)
+        | _ -> (r, c + 1)
+      in
+      if r' < 0 || c' < 0 || r' >= h || c' >= w || Char.equal (at (r', c')) '#'
+      then (r, c)
+      else (r', c')
+    in
+    let dist = Hashtbl.Poly.create () in
+    let q = Queue.create () in
+    for r = 0 to h - 1 do
+      for c = 0 to w - 1 do
+        if Char.equal rows.(r).[c] 'S' then (
+          Hashtbl.set dist ~key:(r, c) ~data:0;
+          Queue.enqueue q (r, c))
+      done
+    done;
+    while not (Queue.is_empty q) do
+      let p = Queue.dequeue_exn q in
+      for d = 0 to 3 do
+        let n = step p d in
+        if not (Hashtbl.mem dist n) then (
+          Hashtbl.set dist ~key:n ~data:(Hashtbl.find_exn dist p + 1);
+          Queue.enqueue q n)
+      done
+    done;
+    let robots =
+      List.concat
+        (List.init h ~f:(fun r ->
+             List.filter_map (List.init w ~f:Fn.id) ~f:(fun c ->
+                 if Char.equal rows.(r).[c] '@' then Some (r, c) else None)))
+    in
+    let d p = Hashtbl.find_exn dist p in
+    let p1 = List.sum (module Int) robots ~f:d in
+    let hf st = List.fold st ~init:0 ~f:(fun m p -> max m (d p)) in
+    (* A* with a heap of (f, g, state) *)
+    let best = Hashtbl.Poly.create () in
+    let heap =
+      Pairing_heap.create ~cmp:(fun (a, _, _) (b, _, _) -> Int.compare a b) ()
+    in
+    Hashtbl.set best ~key:robots ~data:0;
+    Pairing_heap.add heap (hf robots, 0, robots);
+    let rec go () =
+      let _, g, st = Pairing_heap.pop_exn heap in
+      if g > Hashtbl.find_exn best st then go ()
+      else if hf st = 0 then g
+      else (
+        for dd = 0 to 3 do
+          let n = List.map st ~f:(fun p -> step p dd) in
+          match Hashtbl.find best n with
+          | Some g' when g' <= g + 1 -> ()
+          | _ ->
+              Hashtbl.set best ~key:n ~data:(g + 1);
+              Pairing_heap.add heap (g + 1 + hf n, g + 1, n)
+        done;
+        go ())
+    in
+    (p1, go ())
+  in
+  let results = List.map regions ~f:solve in
+  ( Int64.of_int (List.fold results ~init:1 ~f:(fun a (p, _) -> a * p)),
+    Int64.of_int (List.fold results ~init:1 ~f:(fun a (_, p) -> a * p)) )
