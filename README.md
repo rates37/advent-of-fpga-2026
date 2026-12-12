@@ -15,6 +15,7 @@ My goal this year is to be able to watch a visualisation of each puzzle get solv
 | 6   | Each light moving from input order to its grid position                       | 3,368          | 69.2 MHz               |
 | 8   | The hops taken to reach each letter in the password                           | 2,927          | 52.5 MHz               |
 | 9   | The board with tiles being deduced                                            | 6,605          | 66.4 MHz               |
+| 10  | The regions shown with robots moving following the optimal path               | 6,433          | 55.4 MHz               |
 
 Note: An Fmax of 50MHz is targeted because the DE10-lite's on-board clock is 50MHz.
 
@@ -869,6 +870,107 @@ Using 3 pixels per tile, 140 tiles is 420 pixels, which doesn't fit in the 320x2
 | Registers                          | 4,197    |
 | Embedded Multiplier 9-bit elements | 0        |
 | Restricted Fmax (Slow 1200mV 85C)  | 66.4 MHz |
+
+## Day 10: Icy Expanse
+
+Day 10's input is several regions of a maze, separated by blank lines. `#` marks a wall, `.` is floor, `@` is a robot, and `S` is a shelter. For example, here is the first region of the example puzzle:
+
+```
+###################
+#@#...#@....#@....#
+#.#.#.#.###.#.#####
+#...#.#.#.#.#.#...#
+#.#####.#.#.#.#.#.#
+#....S#...#S#...#S#
+###################
+```
+
+You send instructions (up, down, left, right) to the robots, and the goal is the fewest number of instructions that gets every robot in a region to a shelter, with the puzzle answer being the product of the fewest number of instructions for each region.
+
+Part 1 sends each instruction to a robot of your choice, so they can move independently. For part 2, each instruction gets sent to every robot in the region, so all robots must make the same move simultaneously. If a wall is in the way of one robot, it doesn't move, but the others still do.
+
+### Solution Overview:
+
+In every region of the example, and the real puzzle input, the robots are completely walled off from one another, so they can't bump into eachother. Part 1 is quite simple; a BFS can be used to find the distance from each robot to their neareset shelter. The map (2 bits per tile), the distances, and the BFS' queue all fit in BRAM.
+
+Part 2 is a search over where all of a region's robots are at once. Each instruction moves every robot, so a state is the list of positions of all robots, and an instruction can be seen as the function/action that takes one list of positions to the next. This is an exuberantly large search space - in my input, one region has 12 robots in 17-tile compartments, which is roughly $17^{12}$ combinations. A BFS over it would reach 113 million states by a depth of 16, and is obviously quite infeasible, especially for the real inputs.
+
+Instead of using BFS, A* is much more efficient, in that it more intelligently explores the search space (given a reasonable heuristic). An instruction moves each robot at most one tile, so a state needs at least as many more instructions as the furthest robot's distance from its shelter. That distance estimate can actually use the same distance table from part 1's BFS. A* always choosese to explore the state with the smallest moves so far + this heuristic. Since the heuristic is admissible (it never overestimates the remaining cost) and consistent (the estimated cost never decreases along a path), A\* can be guaranteed to find the optimal (thus correct) solution.
+
+On my real puzzle input, it only needs to search through ~170k states in any region, which is vastly smaller of a search space than the naive BFS approach.
+
+The bound also makes A* easier to implement. One instruction changes "moves so far" by 1, and the bound by by -1, 0, or 1, so it changes $f$ (the heuristic + moves so far) by at most 1 as well. Instead of a priority queue, three plain queues are enough, for $f$, $f+1$, and $f+2$. A* empties the first, and moves on to the next when its empty. Roughly in pseudocode:
+
+```
+seen = {start: 0};  queue[f(start)] = [start]
+for f = f(start), f+1, ...:
+    for each state taken off queue[f]:
+        if it was queued with more moves than seen[state] has now: skip it
+        if every robot is in a shelter: the answer is seen[state]
+        for each of up, down, left, right:
+            next = every robot stepped that way, if it can
+            if next not in seen, or seen[next] > seen[state] + 1:
+                seen[next] = seen[state] + 1;  queue[seen[next] + bound(next)].append(next)
+```
+
+#### The SDRAM
+
+In the pseudocode above, `seen` is a major problem. Given it needs to store 170k states, each with up to 12 robot positions (possibly more depending on input), this cannot fit in the DE10-lite's on-chip BRAM. Instead, I had to modify the library/design of to support a day's design accessing SDRAM, which the DE10-lite has 64MB of on its board (external to the chip).
+
+Luckily quartzite already supports this, so the changes I had to make to this repo were quite small. It was added as an optional port, so days 1-9 source code didn't need to change at all.
+
+A table entry is 16 words, so `slot * 16` is just a shift. Word 0 holds the fewest moves to state + 1. Words 1-12 hold each robot's position, one per 16-bit word, with no packing. Words 14 and 15 hold the slot it was reached from, and the instruction. so the answer's instructions can be recovered by backtracking once a solution is found.
+
+The slot is a hash of the robot's positions. If that slot holds a different state, the search tries the next slot along (open addressing). The hash matters more than I initially realised - my first hash just rotated and XORed the robot's positions together. With two 13-bit positions that hash barely mixes the, so there were a very large number of collisions and the performance was horrible. Instead, I switched to a multiplicative hash (`h = (h xir position) * 0x9E3779B1` per robot, then taking the top 19 bits) brings that down to a much smaller number of collisions.
+
+The three queues are all stored in SDRAM as well, containing a slot and a move count (2 words each).
+
+Which slots are in use is stored in a bitmap as a bit per slot in BRAM. Starting a region means clearing these words in BRAM to mark all slots as free (rather than clearing half a million SDRAM words), which also boosted performance significantly.
+
+When the solution is found, the solver backtracks and recovers the moves necessary for the solution. This both adds up the total move count (for the answer), and allows the solver to send this sequence of moves to the visualiser, and lets the visualiser replay the solution step by step.
+
+The SDRAM's controller is from quartzite, and runs at 100MHz. Everything else in the solver runs on the default 50MHz clock, and there is a small toggle handshake (implemented in `Aof.Sdram_port`) to coordinate accesses between the two clock domains. A word takes about 10 cycles to read or write. My real puzzle input takes around 67.6 million clock cycles in simulation, and would take a bit longer on the real board (since simulation does not model the real SDRAM delay).
+
+### Visualisation:
+
+The event struct for this day is as follows:
+
+```ocaml
+type 'a t =
+  { kind : 'a; [@bits 3]       (* 0 a map row, 1 the robots, 2 the search so far, 3 a move of the answer, 4 region done *)
+    region : 'a; [@bits 3];  row : 'a; [@bits 6]
+    cells : 'a array; [@length 128] [@bits 2]     (* the row's tiles *)
+    width : 'a; [@bits 7];  height : 'a; [@bits 6];  k : 'a; [@bits 5]
+    pos : 'a array; [@length 12] [@bits 13]       (* the robots *)
+    f : 'a; [@bits 10];  count : 'a; [@bits 24]
+    step : 'a; [@bits 10];  dir : 'a; [@bits 2]
+    value : 'a; [@bits 20];  part1 : 'a; [@bits 40];  part2 : 'a; [@bits 40] }
+```
+
+The search itself is far too many steps to show one at a time, and would make the solution take a very long time to solve, even on the real board. Instead, the entire search is done without visualisation, and only once the optimal solution has been found, does it replay that optimal sequence (part 2 only) on the visualiser.
+
+An example of the visualisation is shown below:
+
+<p align="center">
+  <img src="docs/img/day10.png" width=900>
+</p>
+
+One region at a time, the
+
+This takes an extraordinarily long time to simulate (I found development for the visualiser faster to do by re-compiling and programming the board each time and watching the result over real VGA) due to the sheer number of clock cycles needed for the A\* search. A ~30 minute simulation was needed to show the full replay of my real puzzle input (while it only took about 10 seconds to run on my DE10-lite board and watch over VGA). The image below shows it searching a larger set of regions on my real puzzle input:
+
+<p align="center">  
+  <img src="docs/img/day10_big.png" width=900>
+</p>
+
+### Synthesis Report Overview:
+
+| Metric                             | Usage                            |
+| ---------------------------------- | -------------------------------- |
+| Logic Elements                     | 6,433                            |
+| Registers                          | 2,948                            |
+| Embedded Multiplier 9-bit elements | 22                               |
+| Restricted Fmax (Slow 1200mV 85C)  | 55.4 MHz (SDRAM clock 135.2 MHz) |
 
 # Repo Layout
 
