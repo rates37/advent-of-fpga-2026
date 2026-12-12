@@ -71,6 +71,24 @@ In this interface:
 
 All handshakes are the same. Data moves on a clock edge where both `valid` (from the producer) and `ready` (from the consumer) are high.
 
+#### A day with SDRAM
+
+A few hundred kilobits of BRAM is enough for most days. Unfortunately day 10's search needs to remember up to 170k states, which each state spanning several bytes, which exceeds the on-chip BRAM. To handle that, a day can also have a port onto the board's 64 MB SDRAM. It's optional - if a day needs to use it, they match the `Day_intf.S_sdram` signature instead. Both signatures share everything in common, but the solver, and the SDRAM day's solver gets one more argument and returns one more thing:
+
+```ocaml
+module type S_sdram = sig
+  include Common      (* number, palette, Event, visualiser, reference: as above *)
+
+  val solver : Scope.t -> Domain.t -> input:Input_stream.t -> event_ready:Signal.t
+    -> mem:mem_response -> Signal.t Event.t solver * mem_request
+end
+
+type mem_request = { start : Signal.t; write : Signal.t; address : Signal.t; data : Signal.t }
+type mem_response = { done_ : Signal.t; rdata : Signal.t }
+```
+
+The port moves one 16-bit word at a time. `start` is a one-cycle pulse with a 25-bit word address (and the data, if writing) alongside it. `done_` pulses when it's finished, and `rdata` then holds a read's word until the next request is made. One request at a time is slow (about 10 cycles a word on the board), but it's simple and not many days need this.
+
 # How to Run
 
 ## Setup:
