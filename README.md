@@ -16,6 +16,7 @@ My goal this year is to be able to watch a visualisation of each puzzle get solv
 | 8   | The hops taken to reach each letter in the password                           | 2,927          | 52.5 MHz               |
 | 9   | The board with tiles being deduced                                            | 6,605          | 66.4 MHz               |
 | 10  | The regions shown with robots moving following the optimal path               | 6,433          | 55.4 MHz               |
+| 11  | Intervals and accumulator, with program scrolling as it is executed           | 7,593          | 52.2 MHz               |
 
 Note: An Fmax of 50MHz is targeted because the DE10-lite's on-board clock is 50MHz.
 
