@@ -973,8 +973,6 @@ An example of the visualisation is shown below:
   <img src="docs/img/day10.png" width=900>
 </p>
 
-One region at a time, the
-
 This takes an extraordinarily long time to simulate (I found development for the visualiser faster to do by re-compiling and programming the board each time and watching the result over real VGA) due to the sheer number of clock cycles needed for the A\* search. A ~30 minute simulation was needed to show the full replay of my real puzzle input (while it only took about 10 seconds to run on my DE10-lite board and watch over VGA). The image below shows it searching a larger set of regions on my real puzzle input:
 
 <p align="center">  
@@ -989,6 +987,94 @@ This takes an extraordinarily long time to simulate (I found development for the
 | Registers                          | 2,948                            |
 | Embedded Multiplier 9-bit elements | 22                               |
 | Restricted Fmax (Slow 1200mV 85C)  | 55.4 MHz (SDRAM clock 135.2 MHz) |
+
+## Day 11: Sprawling Warehouse
+
+Day 11's puzzle input is a program for a machine with a single register, `acc`. There are two kinds of instruction: `acc = acc + X` and `acc = X - acc`, and either can have a conditional expression on the end, like `if acc < Y` or `if acc > Y`, so that the statement only evaluates when that condition is true. The start of the example program is:
+
+```
+acc = acc + 48 if acc < 460
+acc = 1538 - acc
+acc = 2109 - acc if acc > 1055
+acc = acc + 513
+```
+
+Part 1 runs the program once, from `acc = 2026`. Then part 2 asks how many starting values end at 2026. The example input has about 40, my real puzzle has around $10^{14}$, so brute force is infeasible.
+
+### Solution Overview
+
+Part 1's solution is basically trivial, just a register and an adder.
+
+For part 2, my approach sends every starting value thorugh the program once. This allows you to keep a list of intervals covering the number line, each with a count (how many starting values ended up on each point within it). At the start, it's just one interval (every integer) with a count of 1. Then each instruction moves/modifies the intervals:
+
+- `acc + X` shifts the interval along (`[lo, hi]` becomes `[lo + X, hi + X]`)
+- `X - acc` mirrors the interval (`[lo, hi]` becomes `[X - hi, X - lo]`)
+- A condition only moves the part of the line that satisfies it (e.g., `if acc < Y` only affects intervals where `hi < Y`, and `if acc > Y` only affects intervals where `lo > Y`). This means an interval that covers both sides of the condition may need to be split into two separate intervals, one that satisfies the condition and one that doesn't.
+
+After the example's first line, the values below 460 have moved up by 48, onto 460-507, where the values that didn't move already were:
+
+```
+-inf .. 459 x 1 (the values below 412)
+460 .. 507  x 2 (412..459 moved up, plus 460..507 that stayed)
+508 .. +inf x 1
+```
+
+Each conditional mirror folds part of the line back over the rest. Every fold doubles the counts where it lands. At the end, the count for the interval holding 2026 is the answer.
+
+The list of intervals stays relatively short, it never went above 117 intervals for my puzzle input.
+
+#### No Interval Sorting
+
+TO add counts where the intervals overlap, the list has to be kept in order. But sorting the list in hardware is a complete nightmare (as I found out when completing the 2025 puzzles in Verilog last year). Instead of sorting, since the list is in order, hte part an instruction applies to (everything below `Y` or everything above it) is always one end of it. A shift keeps that part in the same order. A mirror reverses it. So each instruction is a merge of two sorted lists. This still isn't fun to implement, but it's still easier than implementing a full sorting algorithm in hardware. The two streams are:
+
+- Stream A: the intervals the instruction leaves alone, clipped to the other side of `Y`, read forwards
+- Stream B: the ones it moves, clipped to its side of `Y`, then shifted (read forwards) or mirrored (read backwards)
+
+The merge walks both streams simultaneously. At each step it takes which ever stream starts first and emits the piece up to where the other starts. Where both cover the same values, it emits the overlap with the two counts added. Roughly:
+
+```
+for each line:
+  run it on acc    # part 1
+  A = the intervals it doesn't apply to, clipped in order
+  B = the intervals it does apply to, clipped and shifted/mirrored as needed
+  intervals = merge(A, B) adding counts where they overlap
+part 2 = the count on the interval containing 2026
+```
+
+The intervals are stored in BRAM. 256 entries of start, end (64-bit signed) and count (48-bit). It's split into two halves that take turns, with one being read while the merged list is written to the other. Its two read ports are the two streams. "infinity" is taken as $2^{61}$, as it fits within the 64-bit signed range, and no number gets close to this value when running with my puzzle input.
+
+### Visualisation
+
+Today's visualisation is just all text. Sadly I couldn't think of a nice way to visualise the number line given the context of the problem and various other personal/external time commitments.
+
+The event struct has the following fields:
+
+```ocaml
+type 'a t =
+  { kind : 'a;                                  (* 0  = a line has run, 1  = done *)
+    index : 'a; [@bits 8]
+    line : 'a array; [@length 64] [@bits 8]     (* its text *)
+    acc : 'a; [@bits 64]                        (* accumulative part 1 after it *)
+    intervals : 'a; [@bits 9]                   (* how many intervals part 2 has *)
+    part2 : 'a; [@bits 48] }
+```
+
+An example of the visualisation is shown below:
+
+<p align="center">
+  <img src="docs/img/day11.png" width=900>
+</p>
+
+At the top is part 1's accumulator, which changes after each line of the program has been executed, and how many intervals part 2 is currently tracking. Part 2's answer only appears at the end. Underneath, the last 20 lines of the input program scroll past.
+
+### Synthesis Report Overview
+
+| Metric                             | Usage    |
+| ---------------------------------- | -------- |
+| Logic Elements                     | 7,593    |
+| Registers                          | 2,518    |
+| Embedded Multiplier 9-bit elements | 0        |
+| Restricted Fmax (Slow 1200mV 85C)  | 52.2 MHz |
 
 # Repo Layout
 
