@@ -1,7 +1,6 @@
 open! Base
 open Hardcaml
 open Signal
-
 module Vga = Quartzite_de10_lite.De10_lite.Peripherals.Vga
 
 let number = 11
@@ -464,44 +463,79 @@ let visualiser _ (domain : Quartzite.Domain.t)
   let di = v 5 in
   let started = v 1 in
   let out_row = v 5 and out_col = v 7 and out_char = v 8 and out_en = v 1 in
-  let put row col ch = [ out_row <-- row; out_col <-- col; out_char <-- ch; out_en <--. 1 ] in
+  let put row col ch =
+    [ out_row <-- row; out_col <-- col; out_char <-- ch; out_en <--. 1 ]
+  in
 
   (* the last ring lines' text *)
   let k = uresize q.index 9 -:. (list_rows - 1) +: uresize r.value 9 in
   let lines =
     (Ram.create ~collision_mode:Read_before_write ~size:ring
        ~write_ports:
-         [| { write_clock = domain.clock; write_address = sel_bottom e.index 5; write_enable = sm.is Idle &: event.valid &: ~:(e.kind); write_data = concat_lsb (Array.to_list e.line) } |]
-       ~read_ports:[| { read_clock = domain.clock; read_address = sel_bottom k 5; read_enable = vdd } |]
+         [|
+           {
+             write_clock = domain.clock;
+             write_address = sel_bottom e.index 5;
+             write_enable = sm.is Idle &: event.valid &: ~:(e.kind);
+             write_data = concat_lsb (Array.to_list e.line);
+           };
+         |]
+       ~read_ports:
+         [|
+           {
+             read_clock = domain.clock;
+             read_address = sel_bottom k 5;
+             read_enable = vdd;
+           };
+         |]
        ()).(0)
   in
-  let label_chars = List.concat_map labels ~f:(fun (rr, cc, s) -> String.to_list s |> List.mapi ~f:(fun j ch -> (rr, cc + j, ch))) in
+  let label_chars =
+    List.concat_map labels ~f:(fun (rr, cc, s) ->
+        String.to_list s |> List.mapi ~f:(fun j ch -> (rr, cc + j, ch)))
+  in
   let bcd_busy = wire 1 in
   let neg = msb q.acc &: ~:(field.value) in
-  let value = mux2 field.value (uresize q.part2 bits) (mux2 neg (negate q.acc) q.acc) in
-  let digits, busy = Aof.Bcd.create domain ~start:(sm.is Convert &: (n.value ==:. 0)) ~value in
+  let value =
+    mux2 field.value (uresize q.part2 bits) (mux2 neg (negate q.acc) q.acc)
+  in
+  let digits, busy =
+    Aof.Bcd.create domain ~start:(sm.is Convert &: (n.value ==:. 0)) ~value
+  in
   bcd_busy <== busy;
   let nd = List.length digits in
   let dg = mux di.value digits in
   let num3 x = Aof.Decimal.(chars (of_binary x ~digits:3)) in
 
-  compile [
+  compile
+    [
       out_en <--. 0;
-      sm.switch [
-        
+      sm.switch
+        [
           ( Clear,
             [
-              proc (put (sel_bottom (srl n.value 7) 5) (sel_bottom n.value 7) (of_char ' '));
+              proc
+                (put
+                   (sel_bottom (srl n.value 7) 5)
+                   (sel_bottom n.value 7) (of_char ' '));
               n <-- n.value +:. 1;
-              when_ (n.value ==:. (30 * 128) - 1) [ n <--. 0; sm.set_next Labels ];
+              when_
+                (n.value ==:. (30 * 128) - 1)
+                [ n <--. 0; sm.set_next Labels ];
             ] );
           ( Labels,
-            (let pick f = mux n.value (List.map label_chars ~f) in
-             [
-               proc (put (pick (fun (rr, _, _) -> of_int ~width:5 rr)) (pick (fun (_, cc, _) -> of_int ~width:7 cc)) (pick (fun (_, _, ch) -> of_char ch)));
-               n <-- n.value +:. 1;
-               when_ (n.value ==:. List.length label_chars - 1) [ n <--. 0; sm.set_next Idle ];
-             ]) );
+            let pick f = mux n.value (List.map label_chars ~f) in
+            [
+              proc
+                (put
+                   (pick (fun (rr, _, _) -> of_int ~width:5 rr))
+                   (pick (fun (_, cc, _) -> of_int ~width:7 cc))
+                   (pick (fun (_, _, ch) -> of_char ch)));
+              n <-- n.value +:. 1;
+              when_
+                (n.value ==:. List.length label_chars - 1)
+                [ n <--. 0; sm.set_next Idle ];
+            ] );
           ( Idle,
             [
               when_ event.valid
@@ -509,85 +543,119 @@ let visualiser _ (domain : Quartzite.Domain.t)
                   Event.Of_always.assign ev e;
                   r <--. 0;
                   n <--. 0;
-                  if_ e.kind [ field <--. 1; sm.set_next Convert ] [ sm.set_next Row_read ];
+                  if_ e.kind
+                    [ field <--. 1; sm.set_next Convert ]
+                    [ sm.set_next Row_read ];
                 ];
             ] );
-
-
-            
           (* row r is line index - 19 + r if there is one *)
           (Row_read, [ sm.set_next Row ]);
           ( Row,
-            (let row = of_int ~width:5 list_top +: uresize r.value 5 in
-             let col = sel_bottom n.value 7 in
-             let exists = ~:(msb k) in
-             let newest = r.value ==:. list_rows - 1 in
-             let numch = num3 (k +:. 1) in
-             let ch =
-               mux2 ~:exists (of_char ' ')
-                 (mux col
-                    ([ mux2 newest (of_char '>') (of_char ' '); of_char ' ' ]
-                    @ numch
-                    @ [ of_char ' '; of_char ' ' ]
-                    @ List.init line_len ~f:(fun j ->
-                          let c = select lines ((8 * j) + 7) (8 * j) in
-                          mux2 (c ==:. 0) (of_char ' ') c)))
-             in
-             [
-               proc (put row (col +:. 2) ch);
-               n <-- n.value +:. 1;
-               when_ (n.value ==:. line_len + 6)
-                 [
-                   n <--. 0;
-                   r <-- r.value +:. 1;
-                   if_ (r.value ==:. list_rows - 1) [ sm.set_next Count ] [ sm.set_next Row_read ];
-                 ];
-             ]) );
-
-
-             (* how many intervals then the accumulator *)
+            let row = of_int ~width:5 list_top +: uresize r.value 5 in
+            let col = sel_bottom n.value 7 in
+            let exists = ~:(msb k) in
+            let newest = r.value ==:. list_rows - 1 in
+            let numch = num3 (k +:. 1) in
+            let ch =
+              mux2 ~:exists (of_char ' ')
+                (mux col
+                   ([ mux2 newest (of_char '>') (of_char ' '); of_char ' ' ]
+                   @ numch
+                   @ [ of_char ' '; of_char ' ' ]
+                   @ List.init line_len ~f:(fun j ->
+                       let c = select lines ((8 * j) + 7) (8 * j) in
+                       mux2 (c ==:. 0) (of_char ' ') c)))
+            in
+            [
+              proc (put row (col +:. 2) ch);
+              n <-- n.value +:. 1;
+              when_
+                (n.value ==:. line_len + 6)
+                [
+                  n <--. 0;
+                  r <-- r.value +:. 1;
+                  if_
+                    (r.value ==:. list_rows - 1)
+                    [ sm.set_next Count ]
+                    [ sm.set_next Row_read ];
+                ];
+            ] );
+          (* how many intervals then the accumulator *)
           ( Count,
             [
-              proc (put (of_int ~width:5 4) (of_int ~width:7 17 +: sel_bottom n.value 7) (mux n.value (num3 q.intervals)));
+              proc
+                (put (of_int ~width:5 4)
+                   (of_int ~width:7 17 +: sel_bottom n.value 7)
+                   (mux n.value (num3 q.intervals)));
               n <-- n.value +:. 1;
-              when_ (n.value ==:. 2) [ n <--. 0; field <--. 0; sm.set_next Convert ];
+              when_ (n.value ==:. 2)
+                [ n <--. 0; field <--. 0; sm.set_next Convert ];
             ] );
           ( Convert,
             [
-              when_ (n.value ==:. 0 &: ~:(field.value)) [ proc (put (of_int ~width:5 2) (of_int ~width:7 16) (mux2 neg (of_char '-') (of_char ' '))) ];
+              when_
+                (n.value ==:. 0 &: ~:(field.value))
+                [
+                  proc
+                    (put (of_int ~width:5 2) (of_int ~width:7 16)
+                       (mux2 neg (of_char '-') (of_char ' ')));
+                ];
               n <-- n.value +:. 1;
-              when_ (n.value <>:. 0 &: ~:bcd_busy) [ n <--. 0; di <--. nd - 1; started <--. 0; sm.set_next Digits ];
+              when_
+                (n.value <>:. 0 &: ~:bcd_busy)
+                [ n <--. 0; di <--. nd - 1; started <--. 0; sm.set_next Digits ];
             ] );
-            (* most sig digit first, and leading zeros blank *)
+          (* most sig digit first, and leading zeros blank *)
           ( Digits,
-            (let row = mux2 field.value (of_int ~width:5 3) (of_int ~width:5 2) in
-             let col = of_int ~width:7 17 +: uresize (of_int ~width:5 (nd - 1) -: di.value) 7 in
-             let show = started.value |: (dg <>:. 0) |: (di.value ==:. 0) in
-             [
-               if_ show
-                 [ proc (put row col (of_char '0' |: uresize dg 8)); started <--. 1 ]
-                 [ proc (put row col (of_char ' ')) ];
-               di <-- di.value -:. 1;
-               when_ (di.value ==:. 0) [ sm.set_next Idle ];
-             ]) );
+            let row =
+              mux2 field.value (of_int ~width:5 3) (of_int ~width:5 2)
+            in
+            let col =
+              of_int ~width:7 17
+              +: uresize (of_int ~width:5 (nd - 1) -: di.value) 7
+            in
+            let show = started.value |: (dg <>:. 0) |: (di.value ==:. 0) in
+            [
+              if_ show
+                [
+                  proc (put row col (of_char '0' |: uresize dg 8));
+                  started <--. 1;
+                ]
+                [ proc (put row col (of_char ' ')) ];
+              di <-- di.value -:. 1;
+              when_ (di.value ==:. 0) [ sm.set_next Idle ];
+            ] );
+        ];
+    ];
 
-      ]
-  ];
-  
-  let state = Overlay.Of_signal.pack {
-    Overlay.text_row = out_row.value;
-    text_column = out_col.value;
-    text_char = out_char.value;
-    text_enable = out_en.value;
-  } in
-  let create scope pixel_clock state = 
-
-    let o  = Overlay.Of_signal.unpack state in [
+  let state =
+    Overlay.Of_signal.pack
+      {
+        Overlay.text_row = out_row.value;
+        text_column = out_col.value;
+        text_char = out_char.value;
+        text_enable = out_en.value;
+      }
+  in
+  let create scope pixel_clock state =
+    let o = Overlay.Of_signal.unpack state in
+    [
       Vga.Text_mode.layer ~foreground:0xdddddd
-      (module Quartzite_de10_lite.De10_lite.Device) scope pixel_clock ~write_clock:domain.clock ~write:{
-        Quartzite_drivers.Vga_text_mode.Write.row = o.text_row; column = o.text_column; character = o.text_char; enable = o.text_enable
-      } ~scroll:(zero 5);
-    ] in {
-      Aof.Day_intf.event_ready = sm.is Idle; write = Aof.Screen.no_write; layers = {state; create}
-    }
+        (module Quartzite_de10_lite.De10_lite.Device)
+        scope pixel_clock ~write_clock:domain.clock
+        ~write:
+          {
+            Quartzite_drivers.Vga_text_mode.Write.row = o.text_row;
+            column = o.text_column;
+            character = o.text_char;
+            enable = o.text_enable;
+          }
+        ~scroll:(zero 5);
+    ]
+  in
+  {
+    Aof.Day_intf.event_ready = sm.is Idle;
+    write = Aof.Screen.no_write;
+    layers = { state; create };
+  }
 
