@@ -1077,11 +1077,7 @@ At the top is part 1's accumulator, which changes after each line of the program
 | Embedded Multiplier 9-bit elements | 0        |
 | Restricted Fmax (Slow 1200mV 85C)  | 52.2 MHz |
 
-# Repo Layout
-
-todo
-
-### Day 1 Quick Commands:
+# Day 1 Quick Commands:
 
 Build:
 

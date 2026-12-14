@@ -8,6 +8,7 @@ module Day08 = Day08
 module Day09 = Day09
 module Day10 = Day10
 module Day11 = Day11
+module Day12 = Day12
 
 let all : (module Aof.Day_intf.S) list =
   [
@@ -19,6 +20,7 @@ let all : (module Aof.Day_intf.S) list =
     (module Day08);
     (module Day09);
     (module Day11);
+    (module Day12);
   ]
 
 (* days that use SDRAM (needs a different engine) *)
