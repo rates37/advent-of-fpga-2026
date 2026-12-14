@@ -1077,6 +1077,104 @@ At the top is part 1's accumulator, which changes after each line of the program
 | Embedded Multiplier 9-bit elements | 0        |
 | Restricted Fmax (Slow 1200mV 85C)  | 52.2 MHz |
 
+## Day 12: Unfathomable Workshop
+
+Day 12's puzzle input describes rooms. Each room has a 1-character name and two square pictures: a template of other room's names, and a maze (`#` is walls, and `.` is floors) with one doorway in the middle of each wall. The example has four 5x5 rooms. Room `T` in the example is:
+
+```
+92tt9      ##.##
+2929t      ##..#
+TTt2T      ..#..
+ttt29      #...#
+99t9t      ##.##
+```
+
+You start with `T`'s template and expand it: every name becomes a copy of that room's template. That expansion is done 8 times, and then every name becomes its room's maze. The answer (only part 1 for the final day) is the fewest steps from any floor in the left most column of the result to any floor in the rightmost. My real puzzle input had 36 rooms that were each 19x19 in size, so the final map would end up being ~19^10 tiles across.
+
+### Solution Overview:
+
+The map is obviously far too big to actually build. Whenever a room shows up, it looks the same from the outside (a box with a door in the middle of each wall). So all a room needs to know about itself is how far it is between its doors. Add two more "doors" anywhere on the left side and anywhere on the right edge, and a room can be thought of like a table of 25 distances: door to door (16 distances), left side to each door (4), each door to right side (4), and left side to right side (1).
+
+The tables can be build up one level at a time. At level 0, a room is its maze and its table is from a search over the tiles. At levek `k`, a room is its template with every cell as a level `k-1` room. Going across a cell costs whatever that cell's 25-distance table costs. Stepping out of one cells' door into its neighbour's facing door costs 1. So it's the same search over again, over the template this time. After 10 levels, the answer is room `T`'s left side to right side.
+
+A level 0 tile can even be thought of as a room with all distances 1. Overall it's 10 levels * 36 rooms * 5 searches (a Dijkstra's from each door, and one from the left side), which is 1800 in total.
+
+#### Avoiding Dijkstra's Algorithm
+
+Instead of implementing Dijkstra's algorithm in hardware, I instead implemented a more "naive" search by going over all cells in order, top left to bottom right, relaxing distance estimates for each cell based on the distances of all its neighbours. This process is repeated until no more distances change across an entire pass. While this is $\mathcal{O}(v)^2$ instead of $\mathcal{O}(v \log v)$, it works fine for the relatively small number of cells in each room. On my puzzle input, most rooms needed fewer than 20 passes. At 19x19 rooms, that's approx ~7.2k "steps" per room, which if running at 50MHz, is an inconsequential time cost.
+
+Roughly in pseudocode:
+
+```
+for level = 0 to 9:
+    for each room:
+        for each source in N, E, S, W, L:
+            every cell's doors far away; the source door at 0
+            sweep forwards, then backwards, ... until nothing changes
+            the four doors' distances (and R's) are one row of the room's table
+        store the table
+answer = T's L to R at level 9
+```
+
+A cell takes 12 cycles: three for a chain of RAM reads (the template letter at the current cell, which room that letter names, and that room's table), four to read the cell and its neighbours from the distance RAM, and five to work out its doors and write them back.
+
+The last five cycles were originally 1 cycle, but this caused the Fmax to drop all the way to 13MHz, so it was split into stages with registers in between. Working out a cell is a neighbour's door + 1, the smallest of three, + a table entry, the smallest of 4 + the distance to R, the smallest of four again, which is about ten 56-bit carry chains one after another.
+
+"Infinity" was implemented as `1 << 54`. This made checking if a path to a cell from a cell with its current distance estimate as infinite (i.e., a cell that is not reachable) just needs to check if the sum (`d(u,v) = d(u,k) + e(k,v)`) exceeds `1 << 54`. To speed this up even more, rather than use a comparator, since nothing ever exceeds 2^54, a sum of any two "non-infinity" numbers will always be less than 2^55, and it's "infinity" if either bit 54 or 55 is set. So checking this became an OR of two bits instead of a 56 bit signal comparison. After these improvements, the design now meets timing at approx Fmax = 60MHz.
+
+#### RAMs:
+
+The tables: 25 distances per room, 56 bits for each distance value, is approx 1400 bits per room. There are two "table" ram banks, one for the level being computed, and one for the previous (essentially the "space saving trick" from dynamic programming). These two rams switch after each level, so there isn't any meaningless copying. I.e.,:
+
+```
+prev = [...]
+next = [...]
+
+loop:
+    // compute contents of next using values in prev
+    //...
+
+    // swap prev and next for the next iteration
+    prev, next = next, prev
+```
+
+### Visualisation:
+
+The event struct fields for day 12 are:
+
+```ocaml
+type 'a t =
+  { kind : 'a; [@bits 2]       (* 0 = a maze row, 1 = a tile got closer, 2 = a level's done *)
+    room : 'a; [@bits 6]
+    r : 'a; [@bits 5]
+    c : 'a; [@bits 5]
+    open_ : 'a; [@bits 32]     (* the maze row, a bit a tile *)
+    n : 'a; [@bits 6]          (* rooms are n x n *)
+    level : 'a; [@bits 4]
+    value : 'a; [@bits 56] }   (* the tile's distance, or T's L to R *)
+```
+
+All 36 room's mazes are displayed in a 6x6 display on the screen as the input is read in. Then duering the level 0 searches from each room's west door, every floor tile is coloured by its distance from that door, using a heatmap from blue (near) through to green, yellow and red (far). Unreachable tiles in each room stay grey.
+
+On the right side, the distance from T's left side to its right side is shown at every level.
+
+An example of the visualisation is shown below:
+
+<p align="center">
+  <img src="docs/img/day12.png" width=900>
+</p>
+
+
+
+### Synthesis Report Overview:
+
+| Metric                             | Usage    |
+| ---------------------------------- | -------- |
+| Logic Elements                     | 13,799   |
+| Registers                          | 7,016    |
+| Embedded Multiplier 9-bit elements | 0        |
+| Restricted Fmax (Slow 1200mV 85C)  | 60.2 MHz |
+
 # Day 1 Quick Commands:
 
 Build:
