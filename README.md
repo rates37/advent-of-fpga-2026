@@ -17,6 +17,7 @@ My goal this year is to be able to watch a visualisation of each puzzle get solv
 | 9   | The board with tiles being deduced                                            | 6,605          | 66.4 MHz               |
 | 10  | The regions shown with robots moving following the optimal path               | 6,433          | 55.4 MHz               |
 | 11  | Intervals and accumulator, with program scrolling as it is executed           | 7,593          | 52.2 MHz               |
+| 12  | All rooms shown with shortest path from left door                             | 13,799         | 60.2 MHz               |
 
 Note: An Fmax of 50MHz is targeted because the DE10-lite's on-board clock is 50MHz.
 
@@ -1097,7 +1098,7 @@ The map is obviously far too big to actually build. Whenever a room shows up, it
 
 The tables can be build up one level at a time. At level 0, a room is its maze and its table is from a search over the tiles. At levek `k`, a room is its template with every cell as a level `k-1` room. Going across a cell costs whatever that cell's 25-distance table costs. Stepping out of one cells' door into its neighbour's facing door costs 1. So it's the same search over again, over the template this time. After 10 levels, the answer is room `T`'s left side to right side.
 
-A level 0 tile can even be thought of as a room with all distances 1. Overall it's 10 levels * 36 rooms * 5 searches (a Dijkstra's from each door, and one from the left side), which is 1800 in total.
+A level 0 tile can even be thought of as a room with all distances 1. Overall it's 10 levels \* 36 rooms \* 5 searches (a Dijkstra's from each door, and one from the left side), which is 1800 in total.
 
 #### Avoiding Dijkstra's Algorithm
 
@@ -1163,8 +1164,6 @@ An example of the visualisation is shown below:
 <p align="center">
   <img src="docs/img/day12.png" width=900>
 </p>
-
-
 
 ### Synthesis Report Overview:
 
