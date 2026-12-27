@@ -720,7 +720,7 @@ Instead of reconstructing the entire 100 trillion character string (which would 
 
 1. Step `n` adds `n` letters, so after the seed (`l` letters long), the first `n` steps have added $1 + 2 + 3 + \dots + n = n\times (n+1) / 2$ letters. Step `n`'s letters start at position `l + n * (n+1)/2`.
 2. For a position `i` past the seed, find the step `n` that created it: the largest `n` with `n * (n-1) / 2 <= i - l`. Solving that quadratic gives `n` from an integer square root: `m = isqrt(8*(i-l) + 1)`. Then `n` is `m` rounded down to an odd number, plus 1, halved.
-3. The `j`th letter added in step `n` (counting from 0) is a copy of letter `2*n - 2 - j` (step n copies letters `n-1` to `2*n-2` backwards). So `i` is a copy of `2*n - 2 - (i - l + (n*(n-1)/2)).
+3. The `j`th letter added in step `n` (counting from 0) is a copy of letter `2*n - 2 - j` (step n copies letters `n-1` to `2*n-2` backwards). So `i` is a copy of `2*n - 2 - (i - l + (n*(n-1)/2))`.
 4. Repeat this backtracking process until the current position is inside the seed (i.e., it's less than `l`).
 
 Each hop takes a position to approximately the square root of itself, so even 100 trillion is within the seed in about 6-7 iterations. For the first letter of the example in part 2:
